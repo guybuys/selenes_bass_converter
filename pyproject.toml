@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "midicontroller"
+version = "0.1.0"
+description = "Bas naar MIDI voor MainStage, met een kale debug-interface."
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6-Essentials",
+    "mido",
+    "numpy",
+    "python-rtmidi",
+    "sounddevice",
+]
+
+[project.scripts]
+midicontroller = "midicontroller.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
