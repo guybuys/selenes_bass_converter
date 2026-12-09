@@ -8,8 +8,8 @@ import numpy as np
 from midicontroller.gate import CONFIRM_HOPS, NoteGate
 from midicontroller.settings import Settings
 
-# A few tens of seconds. One hop is about 5 ms, so this stays a small file.
-DEBUG_SECONDS = 40
+# Long enough for a verse and several passes of the chorus. One hop is about 5 ms.
+DEBUG_SECONDS = 180
 
 
 @dataclass(frozen=True)

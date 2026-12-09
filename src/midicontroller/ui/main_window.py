@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -14,16 +15,38 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMainWindow,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
+_MODE_BUTTON = """
+QPushButton {
+    font-size: 16px;
+    font-weight: 600;
+    padding: 10px 16px;
+    border-radius: 8px;
+    border: 1px solid palette(mid);
+    background: palette(button);
+    color: palette(button-text);
+}
+QPushButton:checked {
+    color: white;
+    border-color: %s;
+    background: %s;
+}
+"""
+
 from midicontroller.analyze import analyze_samples, high_band_db
 from midicontroller.debug_log import (
+    DEBUG_SECONDS,
     TakeWriter,
     format_report,
     load_take,
@@ -35,15 +58,30 @@ from midicontroller.debug_log import (
 )
 from midicontroller.wav_file import PcmBuffer, read_wav, write_wav
 from midicontroller.engine import Engine
-from midicontroller.notes import analysis_window, latency_ms, midi_to_hz, note_name
-from midicontroller.settings import LOWEST_NOTE_CHOICES, Settings, load_settings, save_settings
+from midicontroller.notes import (
+    cents_off,
+    latency_ms,
+    midi_to_hz,
+    note_name,
+    pitch_window,
+    quantize_midi,
+)
+from midicontroller.settings import LOWEST_NOTE_CHOICES, Settings, save_settings
+from midicontroller.songs import (
+    add_song,
+    load_songbook,
+    remember,
+    save_songbook,
+    settings_from_song,
+)
 from midicontroller.ui.meter import LevelMeter
 from midicontroller.ui.take_plot import TakePlot
+from midicontroller.ui.tuner import TunerBar
 
 
 def run() -> int:
     app = QApplication(sys.argv)
-    app.setApplicationName("MidiController")
+    app.setApplicationName("Bass Converter")
     window = MainWindow()
     window.show()
     return app.exec()
@@ -52,9 +90,12 @@ def run() -> int:
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("MidiController")
-        self.resize(860, 820)
-        self._saved = load_settings()
+        self.setWindowTitle("Bass Converter")
+        self.resize(880, 920)
+        self._book = load_songbook()
+        save_songbook(self._book)
+        self._song_guard = False
+        self._saved = settings_from_song(self._book)
         self.engine = Engine(self._saved)
         self._devices = []
         self._device_touched = False
@@ -74,11 +115,60 @@ class MainWindow(QMainWindow):
     def _build(self) -> None:
         central = QWidget()
         self.setCentralWidget(central)
-        layout = QHBoxLayout(central)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(16)
-        layout.addWidget(self._settings_box(), 0)
-        layout.addWidget(self._readout_box(), 1)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(16, 16, 16, 16)
+        outer.setSpacing(16)
+        outer.addWidget(self._mode_bar())
+        columns = QHBoxLayout()
+        columns.setSpacing(16)
+        settings = QScrollArea()
+        settings.setWidgetResizable(True)
+        settings.setFrameShape(QScrollArea.Shape.NoFrame)
+        settings.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        settings.setMinimumWidth(340)
+        settings.setWidget(self._settings_box())
+        columns.addWidget(settings, 0)
+        columns.addWidget(self._readout_box(), 1)
+        outer.addLayout(columns, 1)
+
+    def _mode_bar(self) -> QWidget:
+        bar = QWidget()
+        layout = QVBoxLayout(bar)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.mode_stop = QPushButton("Stop")
+        self.mode_song = QPushButton("Song")
+        self.tuner = QPushButton("Tuner · mute")
+        self.mode_stop.setToolTip("Close the bass input. No MIDI.")
+        self.mode_song.setToolTip("Open the bass input and convert it to MIDI for the current song.")
+        self.tuner.setToolTip(
+            "Open the bass input and show the note, down to a low B. "
+            "No MIDI. The song's lowest note does not apply."
+        )
+        for button in (self.mode_stop, self.mode_song, self.tuner):
+            button.setCheckable(True)
+            button.setMinimumHeight(52)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.mode_stop.setStyleSheet(_MODE_BUTTON % ("#4a5568", "#4a5568"))
+        self.mode_song.setStyleSheet(_MODE_BUTTON % ("#1e7a4a", "#1e7a4a"))
+        self.tuner.setStyleSheet(_MODE_BUTTON % ("#9a6412", "#9a6412"))
+        self._modes = QButtonGroup(self)
+        self._modes.setExclusive(True)
+        self._modes.addButton(self.mode_stop, 0)
+        self._modes.addButton(self.mode_song, 1)
+        self._modes.addButton(self.tuner, 2)
+        self.mode_stop.setChecked(True)
+        self._modes.idClicked.connect(self._mode_clicked)
+        self.mode_caption = QLabel("Stopped")
+        self.mode_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(self.mode_stop)
+        row.addWidget(self.mode_song)
+        row.addWidget(self.tuner)
+        layout.addLayout(row)
+        layout.addWidget(self.mode_caption)
+        return bar
 
     def _settings_box(self) -> QWidget:
         panel = QWidget()
@@ -86,16 +176,51 @@ class MainWindow(QMainWindow):
         outer = QVBoxLayout(panel)
         outer.setContentsMargins(0, 0, 0, 0)
 
+        song = QGroupBox("Song")
+        song_form = QFormLayout(song)
+        self.song_combo = QComboBox()
+        self.song_combo.setToolTip("Settings for this song. The audio device stays as it is.")
+        self.song_combo.currentIndexChanged.connect(self._song_changed)
+        new_song = QPushButton("New song")
+        new_song.clicked.connect(self._new_song)
+        song_form.addRow(self.song_combo)
+        song_form.addRow(new_song)
+        self._fill_songs()
+
         audio = QGroupBox("Audio")
         audio_form = QFormLayout(audio)
         self.device_combo = QComboBox()
         self.device_combo.currentIndexChanged.connect(self._device_changed)
         self.channel_combo = QComboBox()
         self.channel_combo.currentIndexChanged.connect(self._setting_changed)
+        self.output_combo = QComboBox()
+        self.output_combo.setToolTip(
+            "Playback channel for the monitor. Output 1 is the first channel in TotalMix. "
+            "The bass goes to that one channel."
+        )
+        self.output_combo.currentIndexChanged.connect(self._setting_changed)
         refresh = QPushButton("Refresh devices")
         refresh.clicked.connect(self._reload_devices)
+        self.monitor = QSlider(Qt.Orientation.Horizontal)
+        self.monitor.setRange(0, 100)
+        self.monitor.setSingleStep(1)
+        self.monitor.setPageStep(5)
+        self.monitor.setToolTip(
+            "How loud the bass is on the chosen output. 100% matches the input. "
+            "The sound leaves with each block, before the note has a name."
+        )
+        self.monitor.valueChanged.connect(self._setting_changed)
+        self.monitor_label = QLabel("0%")
+        self.monitor_label.setMinimumWidth(40)
+        monitor_row = QWidget()
+        monitor_layout = QHBoxLayout(monitor_row)
+        monitor_layout.setContentsMargins(0, 0, 0, 0)
+        monitor_layout.addWidget(self.monitor)
+        monitor_layout.addWidget(self.monitor_label)
         audio_form.addRow("Device", self.device_combo)
         audio_form.addRow("Input", self.channel_combo)
+        audio_form.addRow("Output", self.output_combo)
+        audio_form.addRow("Monitor", monitor_row)
         audio_form.addRow(refresh)
 
         measure = QGroupBox("Pitch")
@@ -160,6 +285,23 @@ class MainWindow(QMainWindow):
         self.midi_channel = QSpinBox()
         self.midi_channel.setRange(1, 16)
         self.midi_channel.valueChanged.connect(self._setting_changed)
+        self.repeat_octave = QCheckBox("Repeat octave")
+        self.repeat_octave.setToolTip(
+            "On a fast repeat of the same note, alternate one octave higher from the second note. "
+            "The first note stays as played."
+        )
+        self.repeat_octave.toggled.connect(self._setting_changed)
+        midi_form.addRow("Octave", octave_row)
+        midi_form.addRow(self.repeat_octave)
+        midi_form.addRow(self.pitch_bend)
+        midi_form.addRow("Bend range", self.bend)
+        midi_form.addRow("Channel", self.midi_channel)
+
+        test = QGroupBox("Test")
+        test_layout = QVBoxLayout(test)
+        test_form_host = QWidget()
+        test_form = QFormLayout(test_form_host)
+        test_form.setContentsMargins(0, 0, 0, 0)
         self.test_mode = QCheckBox("Gate test")
         self.test_mode.setToolTip(
             "Channel 10. A kick for every pluck, including the next eighth note. "
@@ -171,25 +313,11 @@ class MainWindow(QMainWindow):
         self.end_drum.addItem("Hi-hat", "hat")
         self.end_drum.setToolTip("Drum for the end of the note, including a mute into a rest.")
         self.end_drum.currentIndexChanged.connect(self._setting_changed)
-        self.repeat_octave = QCheckBox("Repeat octave")
-        self.repeat_octave.setToolTip(
-            "From the third fast repeat of the same note, alternate one octave higher. "
-            "Two repeats stay as played."
-        )
-        self.repeat_octave.toggled.connect(self._setting_changed)
-        midi_form.addRow("Octave", octave_row)
-        midi_form.addRow(self.repeat_octave)
-        midi_form.addRow(self.pitch_bend)
-        midi_form.addRow("Bend range", self.bend)
-        midi_form.addRow("Channel", self.midi_channel)
-        midi_form.addRow(self.test_mode)
-        midi_form.addRow("End drum", self.end_drum)
-
-        self.start_button = QPushButton("Start")
-        self.start_button.clicked.connect(self._toggle)
+        test_form.addRow(self.test_mode)
+        test_form.addRow("End drum", self.end_drum)
         self.record_button = QPushButton("Record debug")
         self.record_button.setToolTip(
-            "Save 40 seconds of the bass as WAV, plus the measurements. "
+            "Save 3 minutes of the bass as WAV, plus the measurements. "
             "Double-click the WAV to hear it. Open it here to try other thresholds."
         )
         self.record_button.clicked.connect(self._toggle_record)
@@ -201,17 +329,19 @@ class MainWindow(QMainWindow):
             "Run the open file again with the silence, attack and lowest note now on screen."
         )
         self.analyze_button.clicked.connect(self._analyze_open_file)
-        self.record_label = QLabel("Saves 40 seconds of audio and measurements.")
+        self.record_label = QLabel("Saves 3 minutes of audio and measurements.")
         self.record_label.setWordWrap(True)
+        test_layout.addWidget(test_form_host)
+        test_layout.addWidget(self.record_button)
+        test_layout.addWidget(self.open_button)
+        test_layout.addWidget(self.analyze_button)
+        test_layout.addWidget(self.record_label)
 
+        outer.addWidget(song)
         outer.addWidget(audio)
         outer.addWidget(measure)
         outer.addWidget(midi)
-        outer.addWidget(self.start_button)
-        outer.addWidget(self.record_button)
-        outer.addWidget(self.open_button)
-        outer.addWidget(self.analyze_button)
-        outer.addWidget(self.record_label)
+        outer.addWidget(test)
         outer.addStretch(1)
         return panel
 
@@ -226,6 +356,8 @@ class MainWindow(QMainWindow):
         font = QFont("Menlo", 64)
         font.setStyleHint(QFont.StyleHint.Monospace)
         self.note_label.setFont(font)
+        self.tuner_bar = TunerBar()
+        self.tuner_bar.setVisible(False)
         self.detail_label = QLabel("Stopped")
         self.detail_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.detail_label.setWordWrap(True)
@@ -233,6 +365,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.level_label)
         layout.addStretch(1)
         layout.addWidget(self.note_label)
+        layout.addWidget(self.tuner_bar)
         layout.addWidget(self.detail_label)
         self.plot = TakePlot()
         self.plot_label = QLabel(
@@ -241,9 +374,12 @@ class MainWindow(QMainWindow):
             "Yellow starts a note."
         )
         self.plot_label.setWordWrap(True)
-        layout.addWidget(self.plot)
-        layout.addWidget(self.plot_label)
-        layout.addStretch(1)
+        self.recording_box = QGroupBox("Recording")
+        recording = QVBoxLayout(self.recording_box)
+        recording.addWidget(self.plot)
+        recording.addWidget(self.plot_label)
+        self.recording_box.setVisible(False)
+        layout.addWidget(self.recording_box)
         return box
 
     def _load_widgets(self, settings: Settings) -> None:
@@ -258,7 +394,11 @@ class MainWindow(QMainWindow):
             self.pitch_bend,
             self.bend,
             self.midi_channel,
+            self.monitor,
             self.test_mode,
+            self.mode_stop,
+            self.tuner,
+            self.mode_song,
             self.end_drum,
         ):
             widget.blockSignals(True)
@@ -270,7 +410,14 @@ class MainWindow(QMainWindow):
         self.pitch_bend.setChecked(settings.pitch_bend)
         self.bend.setValue(settings.bend_semitones)
         self.midi_channel.setValue(settings.midi_channel)
+        self.monitor.setValue(int(round(settings.monitor_volume * 100)))
         self.test_mode.setChecked(settings.test_mode)
+        if self.engine.running and settings.tuner:
+            self.tuner.setChecked(True)
+        elif self.engine.running:
+            self.mode_song.setChecked(True)
+        else:
+            self.mode_stop.setChecked(True)
         self._set_combo(self.end_drum, settings.end_drum)
         for widget in (
             self.silence,
@@ -281,11 +428,16 @@ class MainWindow(QMainWindow):
             self.pitch_bend,
             self.bend,
             self.midi_channel,
+            self.monitor,
             self.test_mode,
+            self.mode_stop,
+            self.tuner,
+            self.mode_song,
             self.end_drum,
         ):
             widget.blockSignals(False)
         self._channels_for_current_device(settings.input_channel)
+        self._outputs_for_current_device(settings.monitor_output)
         self._update_hints()
 
     def _populate_devices(self, select: str | None) -> None:
@@ -301,7 +453,9 @@ class MainWindow(QMainWindow):
         if self._devices:
             self.device_combo.setCurrentIndex(self._device_index(select))
         self.device_combo.blockSignals(False)
-        self.start_button.setEnabled(bool(self._devices))
+        listening = bool(self._devices) or self.engine.running
+        self.mode_song.setEnabled(listening)
+        self.tuner.setEnabled(listening)
 
     def _device_index(self, select: str | None) -> int:
         if select:
@@ -323,6 +477,22 @@ class MainWindow(QMainWindow):
         choice = min(preferred, count - 1)
         self.channel_combo.setCurrentIndex(max(0, choice))
         self.channel_combo.blockSignals(False)
+
+    def _outputs_for_current_device(self, preferred: int) -> None:
+        device = self._selected_device()
+        count = device.outputs if device else 0
+        self.output_combo.blockSignals(True)
+        self.output_combo.clear()
+        if count < 1:
+            self.output_combo.addItem("No output", 0)
+            self.output_combo.setEnabled(False)
+        else:
+            self.output_combo.setEnabled(True)
+            for channel in range(count):
+                self.output_combo.addItem(f"Output {channel + 1}", channel)
+            choice = min(max(0, preferred), count - 1)
+            self.output_combo.setCurrentIndex(choice)
+        self.output_combo.blockSignals(False)
 
     def _selected_device(self):
         name = self.device_combo.currentData()
@@ -346,6 +516,8 @@ class MainWindow(QMainWindow):
             base,
             device_name=None if device_name is None else str(device_name),
             input_channel=0 if channel is None else int(channel),
+            monitor_volume=self.monitor.value() / 100.0,
+            monitor_output=0 if self.output_combo.currentData() is None else int(self.output_combo.currentData()),
             octave=self.octave.value(),
             repeat_octave=self.repeat_octave.isChecked(),
             lowest_note=40 if lowest is None else int(lowest),
@@ -355,6 +527,7 @@ class MainWindow(QMainWindow):
             pitch_bend=self.pitch_bend.isChecked(),
             bend_semitones=self.bend.value(),
             test_mode=self.test_mode.isChecked(),
+            tuner=self.tuner.isChecked(),
             end_drum=str(self.end_drum.currentData() or "snare"),
             midi_channel=self.midi_channel.value(),
         )
@@ -367,45 +540,146 @@ class MainWindow(QMainWindow):
         if not self._device_touched and saved_missing:
             stored_name = self._saved.device_name
         to_store = replace(settings, device_name=stored_name)
+        remember(self._book, to_store)
+        save_songbook(self._book)
         save_settings(to_store)
         self._saved = to_store
 
+    def _fill_songs(self) -> None:
+        self._song_guard = True
+        self.song_combo.blockSignals(True)
+        self.song_combo.clear()
+        for name in self._book.names():
+            self.song_combo.addItem(name, name)
+        index = self.song_combo.findData(self._book.current)
+        self.song_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.song_combo.blockSignals(False)
+        self._song_guard = False
+
+    def _song_changed(self) -> None:
+        if self._song_guard:
+            return
+        name = self.song_combo.currentData()
+        if not name or name == self._book.current:
+            return
+        remember(self._book, self._collect())
+        self._book.current = str(name)
+        self._show_current_song()
+
+    def _new_song(self) -> None:
+        name, ok = QInputDialog.getText(self, "New song", "Song name")
+        title = name.strip()
+        if not ok or not title:
+            return
+        remember(self._book, self._collect())
+        add_song(self._book, title, self._collect())
+        self._fill_songs()
+        self._show_current_song()
+
+    def _show_current_song(self) -> None:
+        live = self._collect()
+        settings = replace(settings_from_song(self._book), tuner=live.tuner, test_mode=live.test_mode)
+        self._song_guard = True
+        self._load_widgets(settings)
+        self._song_guard = False
+        self._saved = settings
+        try:
+            self.engine.apply(settings)
+        except Exception as exc:
+            self.statusBar().showMessage(str(exc))
+            self._sync_mode()
+            return
+        save_songbook(self._book)
+        save_settings(settings)
+        self._sync_mode()
+
+    def _mode_clicked(self, mode_id: int) -> None:
+        if mode_id == 0:
+            if self._writer is not None:
+                self._finish_recording()
+            if self.engine.running:
+                self.engine.stop()
+            self._setting_changed()
+            self._refresh()
+            return
+        if mode_id == 2 and self.test_mode.isChecked():
+            self.test_mode.blockSignals(True)
+            self.test_mode.setChecked(False)
+            self.test_mode.blockSignals(False)
+        self._setting_changed(sync=False)
+        if not self.engine.running:
+            try:
+                self.engine.start()
+            except Exception as exc:
+                self.statusBar().showMessage(str(exc))
+                self._sync_mode()
+                self._setting_changed()
+                self._refresh()
+                return
+        self._sync_mode()
+        self._update_hints()
+        self._refresh()
+
     def _device_changed(self) -> None:
         self._device_touched = True
+        output = self.output_combo.currentData()
         self._channels_for_current_device(0)
+        self._outputs_for_current_device(0 if output is None else int(output))
         self._setting_changed()
 
     def _reload_devices(self) -> None:
         current = self.device_combo.currentData() or self._saved.device_name
         channel = self.channel_combo.currentData() or 0
+        output = self.output_combo.currentData() or 0
         self._populate_devices(None if current is None else str(current))
         self._channels_for_current_device(int(channel))
+        self._outputs_for_current_device(int(output))
         self._setting_changed()
 
-    def _setting_changed(self) -> None:
+    def _setting_changed(self, sync: bool = True) -> None:
         settings = self._collect()
         self._update_hints()
         try:
             self.engine.apply(settings)
         except Exception as exc:
             self.statusBar().showMessage(str(exc))
-            self._sync_button()
+            if sync:
+                self._sync_mode()
             return
         self._persist(settings)
-        self._sync_button()
+        if sync:
+            self._sync_mode()
 
     def _update_hints(self) -> None:
         settings = self._collect()
-        window = analysis_window(settings.lowest_note, settings.sample_rate, settings.hop_size)
-        ms = latency_ms(window, settings.sample_rate)
-        self.window_label.setText(
-            f"Window {window} samples · first note after about {ms:.0f} ms"
+        window = pitch_window(
+            settings.lowest_note, settings.sample_rate, settings.hop_size, settings.tuner
         )
+        ms = latency_ms(window, settings.sample_rate)
+        if not self.engine.running:
+            self.window_label.setText(
+                f"Window {window} samples · first note after about {ms:.0f} ms"
+            )
+            self.mode_caption.setText("Stopped")
+            self.mode_caption.setStyleSheet("color: #4a5568; font-weight: 600;")
+        elif settings.tuner:
+            self.window_label.setText(f"Tuner listens down to B0 · about {ms:.0f} ms")
+            self.mode_caption.setText("Muted · no MIDI")
+            self.mode_caption.setStyleSheet("color: #9a6412; font-weight: 600;")
+        else:
+            self.window_label.setText(
+                f"Window {window} samples · first note after about {ms:.0f} ms"
+            )
+            self.mode_caption.setText("Active · MIDI on")
+            self.mode_caption.setStyleSheet("color: #1e7a4a; font-weight: 600;")
+        self.monitor_label.setText(f"{self.monitor.value()}%")
         semitones = settings.octave * 12
         self.octave_hint.setText(f"{semitones:+d} semitones")
-        self.bend.setEnabled(settings.pitch_bend and not settings.test_mode)
-        self.pitch_bend.setEnabled(not settings.test_mode)
-        self.end_drum.setEnabled(settings.test_mode)
+        self.bend.setEnabled(settings.pitch_bend and not settings.test_mode and not settings.tuner)
+        self.pitch_bend.setEnabled(not settings.test_mode and not settings.tuner)
+        self.test_mode.setEnabled(not settings.tuner)
+        self.end_drum.setEnabled(settings.test_mode and not settings.tuner)
+        self.tuner_bar.setVisible(settings.tuner)
 
     def _show_plot(self, hops) -> None:
         high = None
@@ -413,6 +687,7 @@ class MainWindow(QMainWindow):
             band = high_band_db(self._file_samples, self._file_rate, self.engine.settings.hop_size)
             if len(band) >= len(hops):
                 high = band[: len(hops)]
+        self.recording_box.setVisible(True)
         self.plot.set_hops(hops, high)
 
     def _open_recording(self) -> None:
@@ -472,7 +747,7 @@ class MainWindow(QMainWindow):
             self._finish_recording()
             return
         if not self.engine.running:
-            self.record_label.setText("Start listening, then record.")
+            self.record_label.setText("Choose Song or Tuner, then record.")
             return
         self.engine.begin_debug()
         try:
@@ -484,7 +759,7 @@ class MainWindow(QMainWindow):
             self.record_label.setText(str(exc))
             return
         self.record_button.setText("Stop recording")
-        self.record_label.setText("Recording 0 s of 40")
+        self.record_label.setText(f"Recording 0 s of {DEBUG_SECONDS}")
 
     def _finish_recording(self) -> None:
         writer = self._writer
@@ -520,23 +795,21 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self.record_label.setText(str(exc))
 
-    def _toggle(self) -> None:
-        if self.engine.running:
-            if self._writer is not None:
-                self._finish_recording()
-            self.engine.stop()
+    def _sync_mode(self) -> None:
+        buttons = (self.mode_stop, self.mode_song, self.tuner)
+        for button in buttons:
+            button.blockSignals(True)
+        if not self.engine.running:
+            self.mode_stop.setChecked(True)
+        elif self.engine.settings.tuner:
+            self.tuner.setChecked(True)
         else:
-            self.engine.apply(self._collect())
-            try:
-                self.engine.start()
-            except Exception as exc:
-                self.statusBar().showMessage(str(exc))
-        self._sync_button()
-        self._refresh()
-
-    def _sync_button(self) -> None:
-        self.start_button.setText("Stop" if self.engine.running else "Start")
-        self.start_button.setEnabled(bool(self._devices) or self.engine.running)
+            self.mode_song.setChecked(True)
+        for button in buttons:
+            button.blockSignals(False)
+        listening = bool(self._devices) or self.engine.running
+        self.mode_song.setEnabled(listening)
+        self.tuner.setEnabled(listening)
 
     def _refresh(self) -> None:
         snap = self.engine.snapshot()
@@ -551,7 +824,23 @@ class MainWindow(QMainWindow):
         else:
             self.level_label.setText("— dB")
 
-        if snap.running and self.engine.settings.test_mode:
+        tuning = snap.running and self.engine.settings.tuner
+        heard_name = ""
+        heard_cents = None
+        if snap.heard_midi > 0 and snap.confidence >= self.engine.settings.confidence:
+            if snap.rms_db >= self.engine.settings.silence_db:
+                heard_name = note_name(quantize_midi(snap.heard_midi))
+                heard_cents = cents_off(snap.heard_midi)
+        self.tuner_bar.set_cents(heard_cents if tuning else None)
+
+        if tuning:
+            self.note_label.setText(heard_name or "—")
+            if heard_name:
+                hz = midi_to_hz(snap.heard_midi)
+                self.detail_label.setText(f"{hz:.1f} Hz\nno MIDI")
+            else:
+                self.detail_label.setText("Play a note\nno MIDI")
+        elif snap.running and self.engine.settings.test_mode:
             self.note_label.setText("ON" if snap.gate_open else "OFF")
             end = "snare" if self.engine.settings.end_drum == "snare" else "hi-hat"
             heard = "—"
@@ -602,6 +891,8 @@ class MainWindow(QMainWindow):
             message = self.engine.midi_error
         elif snap.status:
             message = snap.status
+        elif snap.running and self.engine.settings.tuner:
+            message = "Tuner · bass input only · no MIDI"
         elif snap.running and self.engine.settings.test_mode:
             end = "snare" if self.engine.settings.end_drum == "snare" else "hi-hat"
             message = f"Gate test · channel 10 · kick at start, {end} at end"

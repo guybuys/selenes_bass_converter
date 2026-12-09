@@ -6,6 +6,7 @@ class InputDevice:
     index: int
     name: str
     channels: int
+    outputs: int = 0
 
 
 def list_input_devices() -> list[InputDevice]:
@@ -16,7 +17,10 @@ def list_input_devices() -> list[InputDevice]:
         channels = int(device["max_input_channels"])
         if channels < 1:
             continue
-        found.append(InputDevice(index=index, name=str(device["name"]), channels=channels))
+        outputs = int(device["max_output_channels"])
+        found.append(
+            InputDevice(index=index, name=str(device["name"]), channels=channels, outputs=outputs)
+        )
     return found
 
 

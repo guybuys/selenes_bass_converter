@@ -17,6 +17,8 @@ LOWEST_NOTE_CHOICES = (
 class Settings:
     device_name: str | None = None
     input_channel: int = 0
+    monitor_volume: float = 0.0
+    monitor_output: int = 0
     sample_rate: int = 48000
     hop_size: int = 256
     octave: int = 0
@@ -28,6 +30,7 @@ class Settings:
     pitch_bend: bool = False
     bend_semitones: int = 2
     test_mode: bool = False
+    tuner: bool = False
     end_drum: str = "snare"
     midi_channel: int = 1
     velocity: int = 100
@@ -52,6 +55,8 @@ def settings_from_dict(data: dict) -> Settings:
     return Settings(
         device_name=settings.device_name or None,
         input_channel=max(0, int(settings.input_channel)),
+        monitor_volume=_clamp(float(settings.monitor_volume), 0.0, 1.0),
+        monitor_output=max(0, int(settings.monitor_output)),
         sample_rate=48000,
         hop_size=256,
         octave=int(_clamp(settings.octave, -2, 2)),
@@ -63,6 +68,7 @@ def settings_from_dict(data: dict) -> Settings:
         pitch_bend=bool(settings.pitch_bend),
         bend_semitones=int(_clamp(settings.bend_semitones, 1, 12)),
         test_mode=bool(settings.test_mode),
+        tuner=bool(settings.tuner),
         end_drum=settings.end_drum if settings.end_drum in ("snare", "hat") else "snare",
         midi_channel=int(_clamp(settings.midi_channel, 1, 16)),
         velocity=int(_clamp(settings.velocity, 1, 127)),

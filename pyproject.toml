@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "midicontroller"
 version = "0.1.0"
-description = "Bas naar MIDI voor MainStage, met een kale debug-interface."
+description = "Bass Converter: bas naar MIDI voor MainStage."
 requires-python = ">=3.11"
 dependencies = [
     "PySide6-Essentials",

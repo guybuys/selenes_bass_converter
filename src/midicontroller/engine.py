@@ -8,7 +8,8 @@ from midicontroller.debug_log import DEBUG_SECONDS, DebugHop
 from midicontroller.devices import InputDevice, find_device, list_input_devices
 from midicontroller.gate import LevelMeasure, NoteGate
 from midicontroller.midi_port import MidiPort
-from midicontroller.notes import analysis_window, level_window
+from midicontroller.monitor import Monitor
+from midicontroller.notes import level_window, pitch_window
 from midicontroller.pitch_watch import PitchWatch
 from midicontroller.settings import Settings
 from midicontroller.voice import DRUM_CHANNEL, END_NOTES, KICK_NOTE, DrumPulse, PitchVoice
@@ -55,10 +56,14 @@ class Engine:
         self._watch = PitchWatch()
         self._voice = PitchVoice()
         self._drums = DrumPulse()
+        self._monitor = Monitor(self._settings.monitor_volume)
         self._midi = MidiPort()
         self._hops = _HopBuffer(self._settings.hop_size)
-        self._window = analysis_window(
-            self._settings.lowest_note, self._settings.sample_rate, self._settings.hop_size
+        self._window = pitch_window(
+            self._settings.lowest_note,
+            self._settings.sample_rate,
+            self._settings.hop_size,
+            self._settings.tuner,
         )
         self._snapshot = Snapshot(window_size=self._window)
         self._debug_rows: list[DebugHop] = []
@@ -98,19 +103,28 @@ class Engine:
             structural = (
                 previous.device_name != settings.device_name
                 or previous.input_channel != settings.input_channel
+                or previous.monitor_output != settings.monitor_output
                 or previous.lowest_note != settings.lowest_note
             )
             channel_changed = previous.midi_channel != settings.midi_channel
             retune = previous.octave != settings.octave or previous.bend_semitones != settings.bend_semitones
             test_changed = previous.test_mode != settings.test_mode
-            if channel_changed or retune or test_changed:
+            tuner_changed = previous.tuner != settings.tuner
+            if channel_changed or retune or test_changed or tuner_changed:
                 self._midi.send(self._voice.reset(), previous.midi_channel)
                 self._midi.silence(previous.midi_channel)
             if test_changed or previous.end_drum != settings.end_drum:
                 self._midi.send(self._drums.reset(), DRUM_CHANNEL)
                 self._midi.silence(DRUM_CHANNEL)
             self._settings = settings
-            self._window = analysis_window(settings.lowest_note, settings.sample_rate, settings.hop_size)
+            self._monitor.volume = settings.monitor_volume
+            self._window = pitch_window(
+                settings.lowest_note, settings.sample_rate, settings.hop_size, settings.tuner
+            )
+            if running and self._pitch is not None and (
+                tuner_changed or previous.lowest_note != settings.lowest_note
+            ):
+                self._pitch = self._make_pitch(settings, self._window)
             if not running:
                 self._snapshot = replace(self._snapshot, window_size=self._window, running=False)
         if structural and running:
@@ -126,37 +140,101 @@ class Engine:
 
         import sounddevice as sd
 
-        window = analysis_window(settings.lowest_note, settings.sample_rate, settings.hop_size)
-        pitch = self._make_pitch(settings, window)
-        stream = sd.InputStream(
-            device=device.index,
-            channels=device.channels,
-            samplerate=settings.sample_rate,
-            blocksize=settings.hop_size,
-            dtype="float32",
-            latency="low",
-            callback=self._callback,
+        window = pitch_window(
+            settings.lowest_note, settings.sample_rate, settings.hop_size, settings.tuner
         )
+        pitch = self._make_pitch(settings, window)
+        monitor_problem = ""
+        try:
+            stream, outputs = self._build_stream(sd, device, settings, duplex=device.outputs > 0)
+        except Exception:
+            if device.outputs <= 0:
+                raise
+            stream, outputs = self._build_stream(sd, device, settings, duplex=False)
+            monitor_problem = "Monitor output did not open. MIDI is still on."
         self.stop()
         with self._lock:
             self._settings = settings
+            self._monitor.volume = settings.monitor_volume
             self._pitch = pitch
             self._window = window
             self._level = self._make_level(settings)
             self._hops = _HopBuffer(settings.hop_size)
             self._stream = stream
             self._snapshot = replace(
-                self._snapshot, running=True, error=None, status="", window_size=window
+                self._snapshot,
+                running=True,
+                error=None,
+                status=monitor_problem,
+                window_size=window,
             )
         try:
             stream.start()
-        except Exception:
+        except Exception as exc:
+            self._drop_stream(stream)
+            if outputs == 0:
+                raise
+            try:
+                stream, _outputs = self._build_stream(sd, device, settings, duplex=False)
+            except Exception:
+                raise exc from None
             with self._lock:
-                self._pitch = None
+                self._pitch = pitch
+                self._stream = stream
+                self._snapshot = replace(
+                    self._snapshot,
+                    running=True,
+                    error=None,
+                    status="Monitor output did not open. MIDI is still on.",
+                    window_size=window,
+                )
+            try:
+                stream.start()
+            except Exception:
+                self._drop_stream(stream)
+                raise exc from None
+
+    def _build_stream(self, sd, device, settings: Settings, duplex: bool):
+        common = {
+            "samplerate": settings.sample_rate,
+            "blocksize": settings.hop_size,
+            "dtype": "float32",
+            "latency": "low",
+        }
+        if duplex and device.outputs > 0:
+            chosen = min(max(0, settings.monitor_output), device.outputs - 1)
+            outputs = chosen + 1
+            stream = sd.Stream(
+                device=(device.index, device.index),
+                channels=(device.channels, outputs),
+                callback=self._on_duplex,
+                **common,
+            )
+            return stream, outputs
+        stream = sd.InputStream(
+            device=device.index,
+            channels=device.channels,
+            callback=self._on_input,
+            **common,
+        )
+        return stream, 0
+
+    def _drop_stream(self, stream) -> None:
+        with self._lock:
+            if self._stream is stream:
                 self._stream = None
-                self._snapshot = replace(self._snapshot, running=False)
-            stream.close()
-            raise
+            self._pitch = None
+            self._snapshot = replace(self._snapshot, running=False)
+        stream.close()
+
+    def _play(self, indata: np.ndarray, outdata: np.ndarray) -> None:
+        """Copy the bass out before any pitch work, so monitoring stays one block behind."""
+        if indata.ndim != 2 or indata.shape[1] <= self._settings.input_channel:
+            outdata.fill(0)
+            return
+        mono = indata[:, self._settings.input_channel]
+        channel = min(self._settings.monitor_output, outdata.shape[1] - 1)
+        self._monitor.apply(mono, outdata, channel)
 
     def stop(self) -> None:
         with self._lock:
@@ -250,8 +328,18 @@ class Engine:
         window = level_window(settings.lowest_note, settings.sample_rate, settings.hop_size)
         return LevelMeasure(window)
 
-    def _callback(self, indata, frames, time_info, status) -> None:
-        del frames, time_info
+    def _on_input(self, indata, frames, time_info, status) -> None:
+        self._on_audio(indata, None, frames, time_info, status)
+
+    def _on_duplex(self, indata, outdata, frames, time_info, status) -> None:
+        try:
+            self._play(indata, outdata)
+        except Exception:
+            outdata.fill(0)
+        self._on_audio(indata, outdata, frames, time_info, status)
+
+    def _on_audio(self, indata, outdata, frames, time_info, status) -> None:
+        del outdata, frames, time_info
         try:
             with self._lock:
                 settings = self._settings
@@ -292,7 +380,11 @@ class Engine:
             self._gate.acknowledge(rms_db)
         edges = edges + extra
         settle = max(3, self._window // settings.hop_size // 2)
-        if settings.test_mode:
+        if settings.tuner:
+            pitched = self._voice.update(False, detected, confidence, settings)
+            self._midi.send(pitched, settings.midi_channel)
+            self._midi.send(self._drums.reset(), DRUM_CHANNEL)
+        elif settings.test_mode:
             pitched = self._voice.update(False, detected, confidence, settings)
             drums = []
             for edge in edges:

@@ -1,4 +1,4 @@
-PORT_NAME = "MidiController Out"
+PORT_NAME = "bass2midi"
 
 
 class MidiPort:

@@ -6,12 +6,12 @@ DRUM_CHANNEL = 10
 KICK_NOTE = 36
 END_NOTES = {"snare": 38, "hat": 42}
 DRUM_HOLD_HOPS = 4
-# A verse repeat is two notes. The chorus keeps the same note going faster than this.
+# A longer gap is a new phrase, so the octave pattern starts again.
 REPEAT_GAP_MS = 280.0
 
 
 class RepeatOctave:
-    """From the third fast repeat of one note, alternate an octave up."""
+    """On a fast repeat of one note, alternate an octave up from the second note."""
 
     def __init__(self) -> None:
         self.reset()
@@ -31,7 +31,7 @@ class RepeatOctave:
             self._up = False
         self._note = note
         self._hop = hop
-        if self._count < 3:
+        if self._count < 2:
             return 0
         self._up = not self._up
         return 12 if self._up else 0
@@ -62,7 +62,8 @@ class PitchVoice:
     ) -> list[MidiEvent]:
         self._hop += 1
         if not gate_open:
-            self._repeats.reset()
+            # A short eighth still belongs to the run. A late or different note
+            # starts over inside RepeatOctave.
             self._onset_hop = None
             return self.reset()
         if new_onset and self.note is not None:

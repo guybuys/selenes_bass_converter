@@ -20,6 +20,7 @@ class SettingsStore(unittest.TestCase):
         self.assertEqual(loaded.device_name, "Fireface UC")
         self.assertEqual(loaded.sample_rate, 48000)
         self.assertTrue(loaded.repeat_octave)
+        self.assertEqual(loaded.monitor_volume, 0.0)
 
     def test_repeat_octave_can_be_turned_off(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -32,6 +33,15 @@ class SettingsStore(unittest.TestCase):
             path = Path(folder) / "settings.json"
             path.write_text("{", encoding="utf-8")
             self.assertEqual(load_settings(path), Settings())
+
+    def test_monitor_volume_stays_between_silent_and_unity(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.json"
+            save_settings(Settings(monitor_volume=1.4), path)
+            self.assertEqual(load_settings(path).monitor_volume, 1.0)
+            save_settings(Settings(monitor_volume=-0.2, monitor_output=-3), path)
+            self.assertEqual(load_settings(path).monitor_volume, 0.0)
+            self.assertEqual(load_settings(path).monitor_output, 0)
 
     def test_unknown_lowest_note_becomes_e2(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
