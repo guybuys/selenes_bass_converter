@@ -1,5 +1,5 @@
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 LOWEST_NOTE_CHOICES = (
@@ -19,6 +19,21 @@ class Settings:
     input_channel: int = 0
     monitor_volume: float = 0.0
     monitor_output: int = 0
+    midi_input_name: str | None = None
+    mode1_pc: int = 0
+    mode2_pc: int = 0
+    mode3_pc: int = 0
+    active_mode: int = 2
+    mode1_octave: str = "third"
+    mode1_velocity: int = 100
+    mode1_channel: int = 1
+    mode2_octave: str = "second"
+    mode2_velocity: int = 100
+    mode2_channel: int = 1
+    mode3_octave: str = "off"
+    mode3_velocity: int = 100
+    mode3_channel: int = 1
+    repeat_from: int = 2
     sample_rate: int = 48000
     hop_size: int = 256
     octave: int = 0
@@ -42,21 +57,95 @@ def settings_path() -> Path:
     return Path.home() / "Library" / "Application Support" / "MidiController" / "settings.json"
 
 
+def _midi_input(name) -> str | None:
+    if name is None:
+        return None
+    if isinstance(name, str) and name.strip():
+        return name
+    return ""
+
+
 def _clamp(value: float, low: float, high: float) -> float:
     return min(high, max(low, value))
 
 
+def resolve_mode(settings: Settings) -> Settings:
+    """Copy the active mode onto the fields the voice and MIDI port already use."""
+    settings = _clamp_modes(settings)
+    octave = getattr(settings, f"mode{settings.active_mode}_octave")
+    repeat, first = {"off": (False, 2), "third": (True, 3), "second": (True, 2)}[octave]
+    return replace(
+        settings,
+        repeat_octave=repeat,
+        repeat_from=first,
+        velocity=int(getattr(settings, f"mode{settings.active_mode}_velocity")),
+        midi_channel=int(getattr(settings, f"mode{settings.active_mode}_channel")),
+    )
+
+
+def _clamp_modes(settings: Settings) -> Settings:
+    values = {"active_mode": settings.active_mode if settings.active_mode in (1, 2, 3) else 2}
+    for mode in (1, 2, 3):
+        octave = getattr(settings, f"mode{mode}_octave")
+        values[f"mode{mode}_octave"] = octave if octave in {"off", "third", "second"} else "second"
+        values[f"mode{mode}_velocity"] = int(_clamp(getattr(settings, f"mode{mode}_velocity"), 1, 127))
+        values[f"mode{mode}_channel"] = int(_clamp(getattr(settings, f"mode{mode}_channel"), 1, 16))
+        values[f"mode{mode}_pc"] = int(_clamp(getattr(settings, f"mode{mode}_pc"), 0, 128))
+    return replace(settings, **values)
+
+
+def _legacy_modes(data: dict, settings: Settings) -> Settings:
+    """Old files had one channel, one velocity, and two section pedals."""
+    if "mode1_octave" in data:
+        return settings
+    active = 1 if int(data.get("repeat_from") or 2) == 3 else 2
+    octaves = {1: "third", 2: "second", 3: "off"}
+    if not settings.repeat_octave:
+        octaves[active] = "off"
+    values = {
+        "active_mode": active,
+        "mode1_octave": octaves[1],
+        "mode2_octave": octaves[2],
+        "mode3_octave": octaves[3],
+        "mode1_velocity": settings.velocity,
+        "mode2_velocity": settings.velocity,
+        "mode3_velocity": settings.velocity,
+        "mode1_channel": settings.midi_channel,
+        "mode2_channel": settings.midi_channel,
+        "mode3_channel": settings.midi_channel,
+    }
+    if "mode1_pc" not in data:
+        values["mode1_pc"] = int(_clamp(data.get("prechorus_pc") or 0, 0, 128))
+        values["mode2_pc"] = int(_clamp(data.get("chorus_pc") or 0, 0, 128))
+    return replace(settings, **values)
+
+
 def settings_from_dict(data: dict) -> Settings:
     known = {field: value for field, value in data.items() if field in Settings.__dataclass_fields__}
-    settings = Settings(**{**asdict(Settings()), **known})
+    settings = _legacy_modes(data, Settings(**{**asdict(Settings()), **known}))
     lowest = settings.lowest_note
     if lowest not in {note for note, _name in LOWEST_NOTE_CHOICES}:
         lowest = 40
-    return Settings(
+    return resolve_mode(Settings(
         device_name=settings.device_name or None,
         input_channel=max(0, int(settings.input_channel)),
         monitor_volume=_clamp(float(settings.monitor_volume), 0.0, 1.0),
         monitor_output=max(0, int(settings.monitor_output)),
+        midi_input_name=_midi_input(settings.midi_input_name),
+        mode1_pc=int(_clamp(settings.mode1_pc, 0, 128)),
+        mode2_pc=int(_clamp(settings.mode2_pc, 0, 128)),
+        mode3_pc=int(_clamp(settings.mode3_pc, 0, 128)),
+        active_mode=settings.active_mode if settings.active_mode in (1, 2, 3) else 2,
+        mode1_octave=settings.mode1_octave if settings.mode1_octave in {"off", "third", "second"} else "second",
+        mode1_velocity=int(_clamp(settings.mode1_velocity, 1, 127)),
+        mode1_channel=int(_clamp(settings.mode1_channel, 1, 16)),
+        mode2_octave=settings.mode2_octave if settings.mode2_octave in {"off", "third", "second"} else "second",
+        mode2_velocity=int(_clamp(settings.mode2_velocity, 1, 127)),
+        mode2_channel=int(_clamp(settings.mode2_channel, 1, 16)),
+        mode3_octave=settings.mode3_octave if settings.mode3_octave in {"off", "third", "second"} else "second",
+        mode3_velocity=int(_clamp(settings.mode3_velocity, 1, 127)),
+        mode3_channel=int(_clamp(settings.mode3_channel, 1, 16)),
+        repeat_from=3 if int(settings.repeat_from) == 3 else 2,
         sample_rate=48000,
         hop_size=256,
         octave=int(_clamp(settings.octave, -2, 2)),
@@ -75,7 +164,7 @@ def settings_from_dict(data: dict) -> Settings:
         # Not shown in the window. Old saved files used shorter values that retriggered.
         attack_hops=4,
         release_hops=8,
-    )
+    ))
 
 
 def load_settings(path: Path | None = None) -> Settings:

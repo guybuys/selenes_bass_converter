@@ -11,7 +11,11 @@ REPEAT_GAP_MS = 280.0
 
 
 class RepeatOctave:
-    """On a fast repeat of one note, alternate an octave up from the second note."""
+    """On a fast repeat of one note, alternate an octave up.
+
+    Chorus starts on the second note. Pre-chorus waits until the third,
+    so a pair of the same note stays as played.
+    """
 
     def __init__(self) -> None:
         self.reset()
@@ -22,7 +26,7 @@ class RepeatOctave:
         self._count = 0
         self._up = False
 
-    def shift(self, note: int, hop: int, hop_ms: float) -> int:
+    def shift(self, note: int, hop: int, hop_ms: float, first_up: int = 2) -> int:
         gap_ms = None if self._hop is None else (hop - self._hop) * hop_ms
         if self._note == note and gap_ms is not None and 0 <= gap_ms <= REPEAT_GAP_MS:
             self._count += 1
@@ -31,7 +35,8 @@ class RepeatOctave:
             self._up = False
         self._note = note
         self._hop = hop
-        if self._count < 2:
+        start = 2 if first_up <= 2 else 3
+        if self._count < start:
             return 0
         self._up = not self._up
         return 12 if self._up else 0
@@ -114,7 +119,9 @@ class PitchVoice:
         self._onset_hop = None
         hop_ms = settings.hop_size / settings.sample_rate * 1000.0
         self._repeat_shift = (
-            self._repeats.shift(played, hop, hop_ms) if settings.repeat_octave else 0
+            self._repeats.shift(played, hop, hop_ms, settings.repeat_from)
+            if settings.repeat_octave
+            else 0
         )
         sounded = min(127.0, max(0.0, midi + 12 * settings.octave + self._repeat_shift))
         self.note = quantize_midi(sounded)

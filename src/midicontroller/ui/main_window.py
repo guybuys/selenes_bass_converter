@@ -66,7 +66,7 @@ from midicontroller.notes import (
     pitch_window,
     quantize_midi,
 )
-from midicontroller.settings import LOWEST_NOTE_CHOICES, Settings, save_settings
+from midicontroller.settings import LOWEST_NOTE_CHOICES, Settings, resolve_mode, save_settings
 from midicontroller.songs import (
     add_song,
     load_songbook,
@@ -92,6 +92,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("Bass Converter")
         self.resize(880, 920)
+        self._editor_mode = 2
         self._book = load_songbook()
         save_songbook(self._book)
         self._song_guard = False
@@ -282,20 +283,72 @@ class MainWindow(QMainWindow):
         self.bend.setSuffix(" semitones")
         self.bend.setToolTip("Set the synth pitch bend range to the same value.")
         self.bend.valueChanged.connect(self._setting_changed)
-        self.midi_channel = QSpinBox()
-        self.midi_channel.setRange(1, 16)
-        self.midi_channel.valueChanged.connect(self._setting_changed)
-        self.repeat_octave = QCheckBox("Repeat octave")
-        self.repeat_octave.setToolTip(
-            "On a fast repeat of the same note, alternate one octave higher from the second note. "
-            "The first note stays as played."
-        )
-        self.repeat_octave.toggled.connect(self._setting_changed)
         midi_form.addRow("Octave", octave_row)
-        midi_form.addRow(self.repeat_octave)
         midi_form.addRow(self.pitch_bend)
         midi_form.addRow("Bend range", self.bend)
-        midi_form.addRow("Channel", self.midi_channel)
+
+        pedals = QGroupBox("Pedals")
+        pedal_form = QFormLayout(pedals)
+        self.midi_input = QComboBox()
+        self.midi_input.setToolTip(
+            "The FCB1010, through the Fireface. MainStage listens only to bass2midi, "
+            "so the three program numbers below never reach it."
+        )
+        self.midi_input.currentIndexChanged.connect(self._setting_changed)
+        pedal_form.addRow("Input", self.midi_input)
+        self._mode_pcs = []
+        for number in (1, 2, 3):
+            spin = QSpinBox()
+            spin.setRange(0, 128)
+            spin.setSpecialValueText("Off")
+            spin.setToolTip(
+                f"Program change that selects mode {number}. "
+                "Press the pedal and use the number shown below."
+            )
+            spin.valueChanged.connect(self._setting_changed)
+            self._mode_pcs.append(spin)
+            pedal_form.addRow(f"Program {number}", spin)
+        self._mode_buttons = []
+        self._repeat_modes = QButtonGroup(self)
+        self._repeat_modes.setExclusive(True)
+        button_row = QWidget()
+        button_layout = QHBoxLayout(button_row)
+        button_layout.setContentsMargins(0, 0, 0, 0)
+        for number in (1, 2, 3):
+            button = QPushButton(str(number))
+            button.setCheckable(True)
+            self._repeat_modes.addButton(button, number)
+            self._mode_buttons.append(button)
+            button_layout.addWidget(button)
+        self._mode_buttons[1].setChecked(True)
+        self._repeat_modes.idClicked.connect(self._repeat_mode_clicked)
+        self.mode_repeat = QComboBox()
+        self.mode_repeat.addItem("Off", "off")
+        self.mode_repeat.addItem("From the third", "third")
+        self.mode_repeat.addItem("From the second", "second")
+        self.mode_repeat.setToolTip(
+            "Off keeps the played pitch. From the third waits two notes, then alternates. "
+            "From the second alternates immediately."
+        )
+        self.mode_repeat.currentIndexChanged.connect(self._setting_changed)
+        self.mode_velocity = QSpinBox()
+        self.mode_velocity.setRange(1, 127)
+        self.mode_velocity.setToolTip("How hard the notes in this mode are. 127 is loudest.")
+        self.mode_velocity.valueChanged.connect(self._setting_changed)
+        self.mode_channel = QSpinBox()
+        self.mode_channel.setRange(1, 16)
+        self.mode_channel.setToolTip(
+            "MainStage can put a different sound on this channel. "
+            "A note that is still sounding is released on its old channel."
+        )
+        self.mode_channel.valueChanged.connect(self._setting_changed)
+        self.pedal_label = QLabel("Last program —")
+        self.pedal_label.setWordWrap(True)
+        pedal_form.addRow(button_row)
+        pedal_form.addRow("Repeat", self.mode_repeat)
+        pedal_form.addRow("Velocity", self.mode_velocity)
+        pedal_form.addRow("Channel", self.mode_channel)
+        pedal_form.addRow(self.pedal_label)
 
         test = QGroupBox("Test")
         test_layout = QVBoxLayout(test)
@@ -341,6 +394,7 @@ class MainWindow(QMainWindow):
         outer.addWidget(audio)
         outer.addWidget(measure)
         outer.addWidget(midi)
+        outer.addWidget(pedals)
         outer.addWidget(test)
         outer.addStretch(1)
         return panel
@@ -390,10 +444,12 @@ class MainWindow(QMainWindow):
             self.attack,
             self.confidence,
             self.octave,
-            self.repeat_octave,
             self.pitch_bend,
             self.bend,
-            self.midi_channel,
+            self.mode_repeat,
+            self.mode_velocity,
+            self.mode_channel,
+            *self._mode_pcs,
             self.monitor,
             self.test_mode,
             self.mode_stop,
@@ -406,10 +462,11 @@ class MainWindow(QMainWindow):
         self.attack.setValue(settings.attack_db)
         self.confidence.setValue(settings.confidence)
         self.octave.setValue(settings.octave)
-        self.repeat_octave.setChecked(settings.repeat_octave)
         self.pitch_bend.setChecked(settings.pitch_bend)
         self.bend.setValue(settings.bend_semitones)
-        self.midi_channel.setValue(settings.midi_channel)
+        for spin, number in zip(self._mode_pcs, (1, 2, 3), strict=True):
+            spin.setValue(getattr(settings, f"mode{number}_pc"))
+        self._show_mode(settings)
         self.monitor.setValue(int(round(settings.monitor_volume * 100)))
         self.test_mode.setChecked(settings.test_mode)
         if self.engine.running and settings.tuner:
@@ -424,10 +481,12 @@ class MainWindow(QMainWindow):
             self.attack,
             self.confidence,
             self.octave,
-            self.repeat_octave,
             self.pitch_bend,
             self.bend,
-            self.midi_channel,
+            self.mode_repeat,
+            self.mode_velocity,
+            self.mode_channel,
+            *self._mode_pcs,
             self.monitor,
             self.test_mode,
             self.mode_stop,
@@ -438,6 +497,7 @@ class MainWindow(QMainWindow):
             widget.blockSignals(False)
         self._channels_for_current_device(settings.input_channel)
         self._outputs_for_current_device(settings.monitor_output)
+        self._populate_midi_inputs(settings.midi_input_name)
         self._update_hints()
 
     def _populate_devices(self, select: str | None) -> None:
@@ -512,14 +572,13 @@ class MainWindow(QMainWindow):
         device_name = self.device_combo.currentData()
         channel = self.channel_combo.currentData()
         lowest = self.lowest.currentData()
-        return replace(
+        draft = replace(
             base,
             device_name=None if device_name is None else str(device_name),
             input_channel=0 if channel is None else int(channel),
             monitor_volume=self.monitor.value() / 100.0,
             monitor_output=0 if self.output_combo.currentData() is None else int(self.output_combo.currentData()),
             octave=self.octave.value(),
-            repeat_octave=self.repeat_octave.isChecked(),
             lowest_note=40 if lowest is None else int(lowest),
             silence_db=self.silence.value(),
             attack_db=self.attack.value(),
@@ -529,8 +588,21 @@ class MainWindow(QMainWindow):
             test_mode=self.test_mode.isChecked(),
             tuner=self.tuner.isChecked(),
             end_drum=str(self.end_drum.currentData() or "snare"),
-            midi_channel=self.midi_channel.value(),
+            midi_input_name="" if self.midi_input.currentData() is None else str(self.midi_input.currentData()),
+            mode1_pc=self._mode_pcs[0].value(),
+            mode2_pc=self._mode_pcs[1].value(),
+            mode3_pc=self._mode_pcs[2].value(),
         )
+        if self._editor_mode == draft.active_mode:
+            draft = replace(
+                draft,
+                **{
+                    f"mode{self._editor_mode}_octave": str(self.mode_repeat.currentData() or "second"),
+                    f"mode{self._editor_mode}_velocity": self.mode_velocity.value(),
+                    f"mode{self._editor_mode}_channel": self.mode_channel.value(),
+                },
+            )
+        return resolve_mode(draft)
 
     def _persist(self, settings: Settings) -> None:
         stored_name = settings.device_name
@@ -620,6 +692,52 @@ class MainWindow(QMainWindow):
         self._update_hints()
         self._refresh()
 
+    def _populate_midi_inputs(self, select: str | None) -> None:
+        self.midi_input.blockSignals(True)
+        self.midi_input.clear()
+        self.midi_input.addItem("Off", None)
+        try:
+            names = self.engine.midi_inputs()
+        except Exception as exc:
+            names = []
+            self.pedal_label.setText(str(exc))
+        for name in names:
+            self.midi_input.addItem(name, name)
+        if select:
+            if self.midi_input.findData(select) < 0:
+                self.midi_input.addItem(select, select)
+            index = self.midi_input.findData(select)
+        elif select is None:
+            index = 0
+            for row in range(self.midi_input.count()):
+                if "Fireface" in self.midi_input.itemText(row):
+                    index = row
+                    break
+        else:
+            index = 0
+        self.midi_input.setCurrentIndex(index if index >= 0 else 0)
+        self.midi_input.blockSignals(False)
+
+    def _show_mode(self, settings: Settings) -> None:
+        mode = settings.active_mode if settings.active_mode in (1, 2, 3) else 2
+        self._editor_mode = mode
+        button = self._repeat_modes.button(mode)
+        if button is not None:
+            button.setChecked(True)
+        for widget in (self.mode_repeat, self.mode_velocity, self.mode_channel):
+            widget.blockSignals(True)
+        index = self.mode_repeat.findData(getattr(settings, f"mode{mode}_octave"))
+        self.mode_repeat.setCurrentIndex(index if index >= 0 else 0)
+        self.mode_velocity.setValue(getattr(settings, f"mode{mode}_velocity"))
+        self.mode_channel.setValue(getattr(settings, f"mode{mode}_channel"))
+        for widget in (self.mode_repeat, self.mode_velocity, self.mode_channel):
+            widget.blockSignals(False)
+
+    def _repeat_mode_clicked(self, mode_id: int) -> None:
+        self.engine.select_mode(mode_id)
+        self._show_mode(self.engine.settings)
+        self._setting_changed()
+
     def _device_changed(self) -> None:
         self._device_touched = True
         output = self.output_combo.currentData()
@@ -631,9 +749,11 @@ class MainWindow(QMainWindow):
         current = self.device_combo.currentData() or self._saved.device_name
         channel = self.channel_combo.currentData() or 0
         output = self.output_combo.currentData() or 0
+        pedal = self.midi_input.currentData()
         self._populate_devices(None if current is None else str(current))
         self._channels_for_current_device(int(channel))
         self._outputs_for_current_device(int(output))
+        self._populate_midi_inputs("" if pedal is None else str(pedal))
         self._setting_changed()
 
     def _setting_changed(self, sync: bool = True) -> None:
@@ -884,6 +1004,15 @@ class MainWindow(QMainWindow):
                 self.detail_label.setText(f"Listening\ngate {state}")
             else:
                 self.detail_label.setText("Stopped")
+
+        program = self.engine.last_program
+        pedal = "Last program —" if program is None else f"Last program {program}"
+        if self.engine.pedal_error:
+            pedal = f"{pedal}\n{self.engine.pedal_error}"
+        self.pedal_label.setText(pedal)
+        if self.engine.settings.active_mode != self._editor_mode:
+            self._show_mode(self.engine.settings)
+            self._persist(self.engine.settings)
 
         if snap.error:
             message = snap.error

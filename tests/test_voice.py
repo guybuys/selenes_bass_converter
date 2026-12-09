@@ -45,6 +45,15 @@ class RepeatOctaveTests(unittest.TestCase):
     def test_the_second_repeat_already_goes_up(self) -> None:
         self.assertEqual(self.shifts([0, 200, 200, 200, 200]), [41, 53, 41, 53, 41])
 
+    def test_the_prechorus_waits_until_the_third_note(self) -> None:
+        run = RepeatOctave()
+        hop = 0
+        notes = []
+        for gap in (0, 200, 200, 200, 200):
+            hop += int(round(gap / 5.0))
+            notes.append(41 + run.shift(41, hop, 5.0, first_up=3))
+        self.assertEqual(notes, [41, 41, 53, 41, 53])
+
     def test_a_slower_gap_or_a_new_pitch_starts_over(self) -> None:
         run = RepeatOctave()
         self.assertEqual(run.shift(41, 0, 5.0), 0)

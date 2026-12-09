@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from midicontroller.settings import Settings, load_settings, save_settings
+from midicontroller.settings import Settings, load_settings, save_settings, settings_from_dict
 
 
 class SettingsStore(unittest.TestCase):
@@ -25,7 +25,7 @@ class SettingsStore(unittest.TestCase):
     def test_repeat_octave_can_be_turned_off(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "settings.json"
-            save_settings(Settings(repeat_octave=False), path)
+            save_settings(Settings(active_mode=2, mode2_octave="off"), path)
             self.assertFalse(load_settings(path).repeat_octave)
 
     def test_corrupt_file_falls_back_to_defaults(self) -> None:
@@ -33,6 +33,25 @@ class SettingsStore(unittest.TestCase):
             path = Path(folder) / "settings.json"
             path.write_text("{", encoding="utf-8")
             self.assertEqual(load_settings(path), Settings())
+
+    def test_an_old_file_becomes_three_modes(self) -> None:
+        loaded = settings_from_dict(
+            {
+                "repeat_octave": False,
+                "velocity": 90,
+                "midi_channel": 4,
+                "prechorus_pc": 6,
+                "chorus_pc": 7,
+                "repeat_from": 3,
+            }
+        )
+        self.assertEqual(loaded.active_mode, 1)
+        self.assertEqual(loaded.mode1_octave, "off")
+        self.assertEqual(loaded.mode1_pc, 6)
+        self.assertEqual(loaded.mode2_pc, 7)
+        self.assertEqual(loaded.velocity, 90)
+        self.assertEqual(loaded.midi_channel, 4)
+        self.assertFalse(loaded.repeat_octave)
 
     def test_monitor_volume_stays_between_silent_and_unity(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

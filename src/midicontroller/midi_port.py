@@ -1,3 +1,5 @@
+import threading
+
 PORT_NAME = "bass2midi"
 
 
@@ -6,6 +8,7 @@ class MidiPort:
         self.name = PORT_NAME
         self.error: str | None = None
         self._port = None
+        self._send_lock = threading.Lock()
 
     @property
     def open(self) -> bool:
@@ -45,6 +48,14 @@ class MidiPort:
                 message = mido.Message("pitchwheel", pitch=event.pitch, channel=wire)
             else:
                 continue
+            with self._send_lock:
+                port.send(message)
+
+    def forward(self, message) -> None:
+        port = self._port
+        if port is None:
+            return
+        with self._send_lock:
             port.send(message)
 
     def silence(self, channel: int) -> None:
@@ -54,11 +65,57 @@ class MidiPort:
         import mido
 
         wire = channel - 1
-        port.send(mido.Message("control_change", channel=wire, control=123, value=0))
-        port.send(mido.Message("pitchwheel", channel=wire, pitch=0))
+        with self._send_lock:
+            port.send(mido.Message("control_change", channel=wire, control=123, value=0))
+            port.send(mido.Message("pitchwheel", channel=wire, pitch=0))
+
+    def close(self) -> None:
+        with self._send_lock:
+            port = self._port
+            self._port = None
+        if port is not None:
+            port.close()
+
+
+class MidiIn:
+    """The pedalboard input. Messages arrive on a callback thread."""
+
+    def __init__(self, on_message) -> None:
+        self._on_message = on_message
+        self._port = None
+        self.name: str | None = None
+        self.error: str | None = None
+
+    def ports(self) -> list[str]:
+        try:
+            import mido
+
+            mido.set_backend("mido.backends.rtmidi")
+            return [name for name in mido.get_input_names() if name != PORT_NAME]
+        except Exception as exc:
+            self.error = str(exc)
+            return []
+
+    def listen(self, name: str | None) -> None:
+        if name == self.name and (self._port is not None or not name):
+            return
+        self.close()
+        if not name:
+            return
+        try:
+            import mido
+
+            mido.set_backend("mido.backends.rtmidi")
+            self._port = mido.open_input(name, callback=self._on_message)
+            self.name = name
+            self.error = None
+        except Exception as exc:
+            self.error = f"Pedal input did not open: {exc}"
+            self.name = None
 
     def close(self) -> None:
         port = self._port
         self._port = None
+        self.name = None
         if port is not None:
             port.close()

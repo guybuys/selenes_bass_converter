@@ -7,11 +7,12 @@ from midicontroller.analyze import hop_brightness_db
 from midicontroller.debug_log import DEBUG_SECONDS, DebugHop
 from midicontroller.devices import InputDevice, find_device, list_input_devices
 from midicontroller.gate import LevelMeasure, NoteGate
-from midicontroller.midi_port import MidiPort
+from midicontroller.midi_port import MidiIn, MidiPort
+from midicontroller.pedals import pedal_action
 from midicontroller.monitor import Monitor
 from midicontroller.notes import level_window, pitch_window
 from midicontroller.pitch_watch import PitchWatch
-from midicontroller.settings import Settings
+from midicontroller.settings import Settings, resolve_mode
 from midicontroller.voice import DRUM_CHANNEL, END_NOTES, KICK_NOTE, DrumPulse, PitchVoice
 from midicontroller.yin import PitchEstimator
 
@@ -47,7 +48,7 @@ class _HopBuffer:
 
 class Engine:
     def __init__(self, settings: Settings | None = None) -> None:
-        self._settings = settings or Settings()
+        self._settings = resolve_mode(settings or Settings())
         self._lock = RLock()
         self._pitch = None
         self._stream = None
@@ -58,6 +59,8 @@ class Engine:
         self._drums = DrumPulse()
         self._monitor = Monitor(self._settings.monitor_volume)
         self._midi = MidiPort()
+        self._pedals = MidiIn(self._on_pedal)
+        self._last_program: int | None = None
         self._hops = _HopBuffer(self._settings.hop_size)
         self._window = pitch_window(
             self._settings.lowest_note,
@@ -72,6 +75,7 @@ class Engine:
         self._debug_index = 0
         self._debug_on = False
         self._midi.open_port()
+        self._pedals.listen(self._settings.midi_input_name)
 
     @property
     def settings(self) -> Settings:
@@ -89,6 +93,27 @@ class Engine:
     def port_name(self) -> str:
         return self._midi.name
 
+    @property
+    def last_program(self) -> int | None:
+        return self._last_program
+
+    @property
+    def pedal_error(self) -> str | None:
+        return self._pedals.error
+
+    def midi_inputs(self) -> list[str]:
+        return self._pedals.ports()
+
+    def select_mode(self, mode: int) -> None:
+        choice = mode if mode in (1, 2, 3) else 2
+        with self._lock:
+            current = self._settings
+            if current.active_mode == choice:
+                return
+            self._release_note(current.midi_channel)
+            self._voice.drop_repeats()
+            self._settings = resolve_mode(replace(current, active_mode=choice))
+
     def devices(self) -> list[InputDevice]:
         return list_input_devices()
 
@@ -97,6 +122,7 @@ class Engine:
             return self._snapshot
 
     def apply(self, settings: Settings) -> None:
+        settings = resolve_mode(settings)
         with self._lock:
             previous = self._settings
             running = self._stream is not None
@@ -107,17 +133,24 @@ class Engine:
                 or previous.lowest_note != settings.lowest_note
             )
             channel_changed = previous.midi_channel != settings.midi_channel
+            mode_changed = previous.active_mode != settings.active_mode
             retune = previous.octave != settings.octave or previous.bend_semitones != settings.bend_semitones
             test_changed = previous.test_mode != settings.test_mode
             tuner_changed = previous.tuner != settings.tuner
-            if channel_changed or retune or test_changed or tuner_changed:
-                self._midi.send(self._voice.reset(), previous.midi_channel)
-                self._midi.silence(previous.midi_channel)
+            if channel_changed or mode_changed or retune or test_changed or tuner_changed:
+                self._release_note(previous.midi_channel)
             if test_changed or previous.end_drum != settings.end_drum:
                 self._midi.send(self._drums.reset(), DRUM_CHANNEL)
                 self._midi.silence(DRUM_CHANNEL)
+            pedal_input = previous.midi_input_name != settings.midi_input_name
+            rule_changed = (
+                previous.repeat_from != settings.repeat_from
+                or previous.repeat_octave != settings.repeat_octave
+            )
             self._settings = settings
             self._monitor.volume = settings.monitor_volume
+            if mode_changed or rule_changed:
+                self._voice.drop_repeats()
             self._window = pitch_window(
                 settings.lowest_note, settings.sample_rate, settings.hop_size, settings.tuner
             )
@@ -127,6 +160,8 @@ class Engine:
                 self._pitch = self._make_pitch(settings, self._window)
             if not running:
                 self._snapshot = replace(self._snapshot, window_size=self._window, running=False)
+        if pedal_input:
+            self._pedals.listen(settings.midi_input_name)
         if structural and running:
             self.start()
 
@@ -257,7 +292,23 @@ class Engine:
 
     def shutdown(self) -> None:
         self.stop()
+        self._pedals.close()
         self._midi.close()
+
+    def _on_pedal(self, message) -> None:
+        if getattr(message, "type", "") == "program_change":
+            shown = int(message.program) + 1
+            self._last_program = shown
+            settings = self._settings
+            action = pedal_action(shown, (settings.mode1_pc, settings.mode2_pc, settings.mode3_pc))
+            if action is not None:
+                self.select_mode(action)
+                return
+        self._midi.forward(message)
+
+    def _release_note(self, channel: int) -> None:
+        self._midi.send(self._voice.reset(), channel)
+        self._midi.silence(channel)
 
     def begin_debug(self) -> None:
         with self._lock:

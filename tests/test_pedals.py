@@ -1,0 +1,57 @@
+import unittest
+from types import SimpleNamespace
+
+from midicontroller.engine import Engine
+from midicontroller.pedals import pedal_action
+from midicontroller.settings import Settings
+
+
+class PedalActionTests(unittest.TestCase):
+    def test_each_program_selects_its_mode(self) -> None:
+        programs = (4, 9, 12)
+        self.assertEqual(pedal_action(4, programs), 1)
+        self.assertEqual(pedal_action(9, programs), 2)
+        self.assertEqual(pedal_action(12, programs), 3)
+
+    def test_other_programs_go_on_to_mainstage(self) -> None:
+        self.assertIsNone(pedal_action(1, (4, 9, 12)))
+        self.assertIsNone(pedal_action(4, (0, 0, 0)))
+
+    def test_a_repeated_number_is_not_swallowed(self) -> None:
+        self.assertIsNone(pedal_action(4, (4, 4, 9)))
+        self.assertEqual(pedal_action(9, (4, 4, 9)), 3)
+
+    def test_the_pedal_changes_mode_and_is_not_forwarded(self) -> None:
+        engine = Engine(Settings(active_mode=2, mode1_pc=6, mode2_pc=7))
+        forwarded = []
+        engine._midi.forward = forwarded.append
+        try:
+            engine._on_pedal(SimpleNamespace(type="program_change", program=5))
+            self.assertEqual(engine.settings.active_mode, 1)
+            self.assertEqual(engine.settings.repeat_from, 3)
+            self.assertEqual(engine.last_program, 6)
+            self.assertEqual(forwarded, [])
+            engine._on_pedal(SimpleNamespace(type="program_change", program=0))
+            self.assertEqual(len(forwarded), 1)
+        finally:
+            engine.shutdown()
+
+    def test_a_mode_change_releases_the_note_on_its_own_channel(self) -> None:
+        engine = Engine(Settings(active_mode=1, mode1_channel=4, mode2_channel=9, mode2_velocity=127))
+        sent = []
+        engine._midi.send = lambda events, channel: sent.append((channel, [event.kind for event in events]))
+        engine._midi.silence = lambda channel: sent.append((channel, ["silence"]))
+        engine._voice.note = 41
+        try:
+            engine.select_mode(2)
+            self.assertEqual(sent[0], (4, ["note_off"]))
+            self.assertEqual(sent[1], (4, ["silence"]))
+            self.assertEqual(engine.settings.midi_channel, 9)
+            self.assertEqual(engine.settings.velocity, 127)
+            self.assertIsNone(engine._voice.note)
+        finally:
+            engine.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()
