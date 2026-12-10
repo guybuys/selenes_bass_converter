@@ -5,8 +5,10 @@ from midicontroller.tracker import MidiEvent
 # A fret noise is shorter than this. The first note, and a note that stops
 # the line, have to stay put for this long. One hop is about 5 ms.
 START_HOLD_HOPS = 12
-# Silence this long is a bar of rest, so the line goes back to its first step.
+# A bar is four beats. Half a bar of silence ends the line, so a skipped
+# last step does not play the first note of the next round.
 BAR_TICKS = TICKS_PER_BEAT * BEATS_PER_BAR
+REST_TICKS = BAR_TICKS // 2
 
 
 class Sequencer:
@@ -16,8 +18,8 @@ class Sequencer:
     grid plays the next written note. At a grid the bass may still be on the
     previous note or already on the current one, including an octave away.
     A short wrong reading does not count. A note that stays on a different
-    pitch stops the line, and so does a bar of silence. Both leave it waiting
-    for the first step again.
+    pitch stops the line, and so does half a bar of silence. Both leave it
+    waiting for the first step again.
     """
 
     def __init__(self) -> None:
@@ -55,7 +57,7 @@ class Sequencer:
         if not self._pattern or not (self._running or self._confirmed):
             return None
         if not self._running:
-            return 0
+            return self._index
         return (self._index - 1) % len(self._pattern)
 
     def status(self) -> str:
@@ -99,7 +101,9 @@ class Sequencer:
         del note
         return bool(self._pattern)
 
-    def hold(self, note: int | None, tick: int | None = None) -> tuple[list[MidiEvent], int | None]:
+    def hold(
+        self, note: int | None, tick: int | None = None, grid: int = 0
+    ) -> tuple[list[MidiEvent], int | None]:
         """The pitch on this hop, or None when the gate is closed.
 
         The second value is a pitch that should now go out as a normal note.
@@ -112,20 +116,26 @@ class Sequencer:
         elif self._rested(tick) and (self._running or self._confirmed):
             return self.reset(), None
         if not self._running:
-            return self._while_waiting()
+            return self._while_waiting(tick, grid)
         return [], None
 
-    def step(self, velocity: int) -> list[MidiEvent]:
+    def step(self, velocity: int, grid: int = 0, tick: int | None = None) -> list[MidiEvent]:
         """The quantize grid arrived. Keep counting, or stay quiet until the start."""
+        del grid
         if not self._pattern:
             return []
+        if self._running and self._rested(tick):
+            return self.reset()
         if not self._running:
             if not self._confirmed:
                 return []
-            if self._stable_note is not None and not self._pitch_is(self._stable_note, self._pattern[0]):
+            due = self._pattern[self._index]
+            heard = self._stable_note
+            if heard is not None and not self._pitch_is(heard, self._pattern[0]) and not self._pitch_is(heard, due):
                 self._confirmed = False
+                self._index = 0
                 return []
-            return self._emit(self._pattern[0], velocity)
+            return self._emit(due, velocity)
         if self._stable_note is not None and not self._accepts(self._stable_note):
             live = self._stable_note
             events = self.reset()
@@ -140,17 +150,29 @@ class Sequencer:
         self._pending_live = None
         return live
 
-    def _while_waiting(self) -> tuple[list[MidiEvent], int | None]:
+    def _while_waiting(self, tick: int | None, grid: int) -> tuple[list[MidiEvent], int | None]:
         stable = self._stable_note
         if stable is not None and self._pitch_is(stable, self._pattern[0]):
-            self._confirmed = True
+            if not self._confirmed:
+                self._confirmed = True
+                # Just after a beat, the first step is already gone. Stay quiet
+                # through it and play the second note on the next line.
+                self._index = 1 if self._missed_downbeat(tick, grid) and len(self._pattern) > 1 else 0
             return [], None
         if stable is not None:
             self._confirmed = False
+            self._index = 0
             if not self._pitch_is(stable, self._handed):
                 self._handed = stable
                 return [], stable
         return [], None
+
+    def _missed_downbeat(self, tick: int | None, grid: int) -> bool:
+        """True when the first note settled after the beat, before the next one."""
+        if tick is None or grid <= 1:
+            return False
+        into = tick % grid
+        return 0 < into < grid // 2
 
     def _observe(self, note: int | None) -> None:
         if note is None:
@@ -171,7 +193,7 @@ class Sequencer:
     def _rested(self, tick: int | None) -> bool:
         if tick is None or self._last_sound_tick is None:
             return False
-        return tick - self._last_sound_tick >= BAR_TICKS
+        return tick - self._last_sound_tick >= REST_TICKS
 
     def _accepts(self, note: int) -> bool:
         current = self._pattern[self._index]

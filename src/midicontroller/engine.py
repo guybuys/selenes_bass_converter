@@ -406,7 +406,8 @@ class Engine:
                 if self._settings.sequence_on:
                     self._sequence.use(pattern_of(self._settings.sequence))
                     self._midi.send(
-                        self._sequence.step(self._settings.velocity), self._settings.midi_channel
+                        self._sequence.step(self._settings.velocity, grid, ticks),
+                        self._settings.midi_channel,
                     )
                     live = self._sequence.take_live()
                     if live is not None:
@@ -490,7 +491,8 @@ class Engine:
         if queued:
             self._send_pitched(queued, settings.midi_channel)
         tick, clock_on = self._clock.position()
-        released, live = self._sequence.hold(held, tick if clock_on else None)
+        grid = grid_ticks(settings.quantize) if clock_on else 0
+        released, live = self._sequence.hold(held, tick if clock_on else None, grid)
         if released:
             self._midi.send(released, settings.midi_channel)
         if live is not None:

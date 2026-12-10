@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from midicontroller.engine import Engine
 from midicontroller.notes import parse_note_name, parse_sequence
-from midicontroller.sequence import BAR_TICKS, START_HOLD_HOPS, Sequencer
+from midicontroller.sequence import REST_TICKS, START_HOLD_HOPS, Sequencer
 from midicontroller.settings import Settings
 from midicontroller.tracker import MidiEvent
 
@@ -67,6 +67,25 @@ class SequencerTests(unittest.TestCase):
         self.assertEqual(sent[-1].note, 40)
         self.assertTrue(self.line.running)
 
+    def test_a_late_first_note_skips_ahead_to_the_second(self) -> None:
+        grid = 48
+        for _ in range(START_HOLD_HOPS):
+            self.line.hold(38, tick=10, grid=grid)
+        self.assertEqual(self.line.lit_index, 1)
+        self.assertEqual(self.line.status(), "Sequence armed")
+        sent = self.line.step(100, grid)
+        self.assertEqual([(event.kind, event.note) for event in sent], [("note_on", 40)])
+        self.assertEqual(self.line.lit_index, 1)
+        self.assertTrue(self.line.running)
+
+    def test_a_first_note_ahead_of_the_bar_still_starts_at_the_beginning(self) -> None:
+        grid = 48
+        for _ in range(START_HOLD_HOPS):
+            self.line.hold(38, tick=40, grid=grid)
+        self.assertEqual(self.line.lit_index, 0)
+        sent = self.line.step(100, grid)
+        self.assertEqual(sent[-1].note, 38)
+
     def test_a_gap_after_the_start_still_plays_on_the_grid(self) -> None:
         hold_steady(self.line, 38)
         self.line.hold(None)
@@ -97,19 +116,28 @@ class SequencerTests(unittest.TestCase):
         self.assertIsNone(self.line.lit_index)
         self.assertEqual(self.line.status(), "Sequence waiting")
 
-    def test_a_bar_of_rest_resets_the_line(self) -> None:
+    def test_half_a_bar_of_rest_resets_the_line(self) -> None:
         for _ in range(START_HOLD_HOPS):
             self.line.hold(38, tick=10)
         self.line.step(100)
-        events, live = self.line.hold(None, tick=10 + BAR_TICKS - 1)
+        events, live = self.line.hold(None, tick=10 + REST_TICKS - 1)
         self.assertEqual(events, [])
         self.assertIsNone(live)
         self.assertTrue(self.line.running)
-        events, live = self.line.hold(None, tick=10 + BAR_TICKS)
+        events, live = self.line.hold(None, tick=10 + REST_TICKS)
         self.assertEqual([(event.kind, event.note) for event in events], [("note_off", 38)])
         self.assertIsNone(live)
         self.assertFalse(self.line.running)
         self.assertEqual(self.line.lit_index, None)
+
+    def test_a_silent_half_bar_does_not_play_the_next_note(self) -> None:
+        for _ in range(START_HOLD_HOPS):
+            self.line.hold(38, tick=0)
+        self.line.step(100, tick=0)
+        self.line.hold(None, tick=0)
+        sent = self.line.step(100, tick=REST_TICKS)
+        self.assertEqual([(event.kind, event.note) for event in sent], [("note_off", 38)])
+        self.assertFalse(self.line.running)
 
     def test_a_held_note_confirms_the_same_pitch_again(self) -> None:
         line = Sequencer()
@@ -173,6 +201,7 @@ class SequenceEngineTests(unittest.TestCase):
             now = time.monotonic()
             engine._clock.receive("start", now)
             engine._clock.receive("clock", now)
+            engine._clock._ticks = 40
             for _ in range(START_HOLD_HOPS):
                 engine._route_pitched([], engine.settings, held=50)
             self.assertEqual(sent, [])
@@ -259,12 +288,15 @@ class SequenceEngineTests(unittest.TestCase):
             now = time.monotonic()
             engine._clock.receive("start", now)
             engine._clock.receive("clock", now)
+            engine._clock._ticks = 40
             for _ in range(START_HOLD_HOPS):
                 engine._route_pitched([], engine.settings, held=38)
             engine._clock._ticks = 47
             engine._on_clock(SimpleNamespace(type="clock"))
             self.assertEqual(sent[-1].note, 38)
             sent.clear()
+            engine._clock._ticks = 90
+            engine._route_pitched([], engine.settings, held=38)
             engine._clock._ticks = 50
             engine._on_clock(SimpleNamespace(type="songpos", pos=16))
             self.assertEqual(
