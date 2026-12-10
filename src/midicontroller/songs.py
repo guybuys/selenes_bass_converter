@@ -5,6 +5,8 @@ from pathlib import Path
 from midicontroller.settings import Settings, load_settings, settings_from_dict, settings_path
 
 DEFAULT_SONG = "Let's dance it all away"
+EMPTY_SONG = "Empty"
+OSMOSIS_SEQUENCE = "D2 E2 A2 F2 D2 E2 A2 A2"
 
 # Musical choices that belong to one song. The audio device stays with the machine.
 SONG_FIELDS = (
@@ -16,6 +18,12 @@ SONG_FIELDS = (
     "confidence",
     "pitch_bend",
     "bend_semitones",
+    "quantize",
+    "song_pc",
+    "sends_midi",
+    "sends_drums",
+    "kick_note",
+    "snare_note",
     "midi_channel",
     "velocity",
     "end_drum",
@@ -29,6 +37,15 @@ SONG_FIELDS = (
     "mode3_octave",
     "mode3_velocity",
     "mode3_channel",
+    "mode1_sequence",
+    "mode2_sequence",
+    "mode3_sequence",
+    "mode1_sequence_on",
+    "mode2_sequence_on",
+    "mode3_sequence_on",
+    "mode1_drums",
+    "mode2_drums",
+    "mode3_drums",
 )
 
 
@@ -37,12 +54,19 @@ class Songbook:
     current: str = DEFAULT_SONG
     device_name: str | None = None
     input_channel: int = 0
+    kick_channel: int = 0
+    kick_db: float = -18.0
+    snare_channel: int = 0
+    snare_db: float = -18.0
     monitor_volume: float = 0.0
     monitor_output: int = 0
     midi_input_name: str | None = None
     mode1_pc: int = 0
     mode2_pc: int = 0
     mode3_pc: int = 0
+    show_test: bool = False
+    steampunk: bool = False
+    idle_song: str = EMPTY_SONG
     songs: dict[str, dict] = field(default_factory=dict)
 
     def names(self) -> list[str]:
@@ -68,12 +92,18 @@ def settings_from_song(book: Songbook) -> Settings:
             **song,
             "device_name": book.device_name,
             "input_channel": book.input_channel,
+            "kick_channel": book.kick_channel,
+            "kick_db": book.kick_db,
+            "snare_channel": book.snare_channel,
+            "snare_db": book.snare_db,
             "monitor_volume": book.monitor_volume,
             "monitor_output": book.monitor_output,
             "midi_input_name": book.midi_input_name,
             "mode1_pc": book.mode1_pc,
             "mode2_pc": book.mode2_pc,
             "mode3_pc": book.mode3_pc,
+            "show_test": book.show_test,
+            "steampunk": book.steampunk,
             "tuner": False,
             "test_mode": False,
         }
@@ -85,12 +115,18 @@ def remember(book: Songbook, settings: Settings) -> None:
     book.current = name
     book.device_name = settings.device_name
     book.input_channel = settings.input_channel
+    book.kick_channel = settings.kick_channel
+    book.kick_db = settings.kick_db
+    book.snare_channel = settings.snare_channel
+    book.snare_db = settings.snare_db
     book.monitor_volume = settings.monitor_volume
     book.monitor_output = settings.monitor_output
     book.midi_input_name = settings.midi_input_name
     book.mode1_pc = settings.mode1_pc
     book.mode2_pc = settings.mode2_pc
     book.mode3_pc = settings.mode3_pc
+    book.show_test = settings.show_test
+    book.steampunk = settings.steampunk
     book.songs[name] = musical_dict(settings)
 
 
@@ -103,13 +139,52 @@ def add_song(book: Songbook, name: str, settings: Settings) -> str:
     book.current = title
     book.device_name = settings.device_name
     book.input_channel = settings.input_channel
+    book.kick_channel = settings.kick_channel
+    book.kick_db = settings.kick_db
+    book.snare_channel = settings.snare_channel
+    book.snare_db = settings.snare_db
     book.monitor_volume = settings.monitor_volume
     book.monitor_output = settings.monitor_output
     book.midi_input_name = settings.midi_input_name
     book.mode1_pc = settings.mode1_pc
     book.mode2_pc = settings.mode2_pc
     book.mode3_pc = settings.mode3_pc
+    book.show_test = settings.show_test
+    book.steampunk = settings.steampunk
     return title
+
+
+def song_for_program(book: Songbook, program: int) -> str | None:
+    """Song selected by a program change from MainStage.
+
+    The foot controller never reaches this. A number owned by one song
+    selects that song. Every other number selects the empty patch.
+    A number used by two songs is left alone.
+    """
+    if program <= 0:
+        return None
+    matches = [
+        name
+        for name, song in book.songs.items()
+        if name != book.idle_song and int(song.get("song_pc") or 0) == program
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        return None
+    if book.idle_song in book.songs:
+        return book.idle_song
+    return None
+
+
+def _with_idle(book: Songbook) -> Songbook:
+    if book.idle_song in book.songs:
+        book.songs[book.idle_song]["sends_midi"] = False
+        book.songs[book.idle_song]["song_pc"] = 0
+        return book
+    book.songs[EMPTY_SONG] = musical_dict(Settings(sends_midi=False, quantize="off", repeat_octave=False))
+    book.idle_song = EMPTY_SONG
+    return book
 
 
 def load_songbook(directory: Path | None = None) -> Songbook:
@@ -117,7 +192,7 @@ def load_songbook(directory: Path | None = None) -> Songbook:
     file = folder / "songs.json"
     if file.exists():
         try:
-            return _from_json(json.loads(file.read_text(encoding="utf-8")))
+            return _with_idle(_from_json(json.loads(file.read_text(encoding="utf-8"))))
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             pass
     legacy = folder / "settings.json"
@@ -127,17 +202,30 @@ def load_songbook(directory: Path | None = None) -> Songbook:
             current=DEFAULT_SONG,
             device_name=settings.device_name,
             input_channel=settings.input_channel,
+            kick_channel=settings.kick_channel,
+            kick_db=settings.kick_db,
+            snare_channel=settings.snare_channel,
+            snare_db=settings.snare_db,
             monitor_volume=settings.monitor_volume,
             monitor_output=settings.monitor_output,
             midi_input_name=settings.midi_input_name,
             mode1_pc=settings.mode1_pc,
             mode2_pc=settings.mode2_pc,
             mode3_pc=settings.mode3_pc,
+            show_test=settings.show_test,
+            steampunk=settings.steampunk,
             songs={DEFAULT_SONG: musical_dict(settings)},
         )
-        return book
+        return _with_idle(book)
     fresh = Settings()
-    return Songbook(songs={DEFAULT_SONG: musical_dict(fresh)})
+    return _with_idle(
+        Songbook(
+            songs={
+                DEFAULT_SONG: musical_dict(fresh),
+                EMPTY_SONG: musical_dict(Settings(sends_midi=False, quantize="off", repeat_octave=False)),
+            }
+        )
+    )
 
 
 def save_songbook(book: Songbook, directory: Path | None = None) -> None:
@@ -147,15 +235,28 @@ def save_songbook(book: Songbook, directory: Path | None = None) -> None:
         "current": book.current,
         "device_name": book.device_name,
         "input_channel": book.input_channel,
+        "kick_channel": book.kick_channel,
+        "kick_db": book.kick_db,
+        "snare_channel": book.snare_channel,
+        "snare_db": book.snare_db,
         "monitor_volume": book.monitor_volume,
         "monitor_output": book.monitor_output,
         "midi_input_name": book.midi_input_name,
         "mode1_pc": book.mode1_pc,
         "mode2_pc": book.mode2_pc,
         "mode3_pc": book.mode3_pc,
+        "show_test": book.show_test,
+        "steampunk": book.steampunk,
+        "idle_song": book.idle_song,
         "songs": book.songs,
     }
     (folder / "songs.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def _level_db(raw) -> float:
+    if raw is None or raw == "":
+        return -18.0
+    return min(0.0, max(-60.0, float(raw)))
 
 
 def _pc(data: dict, key: str, legacy: str) -> int:
@@ -163,31 +264,41 @@ def _pc(data: dict, key: str, legacy: str) -> int:
     return min(128, max(0, int(raw or 0)))
 
 
-def _upgrade_song(song: dict, book: dict) -> dict:
-    if "mode1_octave" in song:
+def _upgrade_song(song: dict, book: dict, title: str = "") -> dict:
+    if "mode1_octave" not in song:
+        channel = int(song.get("midi_channel") or 1)
+        velocity = int(song.get("velocity") or 100)
+        active = 1 if int(book.get("repeat_from") or 2) == 3 else 2
+        octaves = {1: "third", 2: "second", 3: "off"}
+        if not bool(song.get("repeat_octave", True)):
+            octaves[active] = "off"
+        song = dict(song)
+        song.update(
+            {
+                "active_mode": active,
+                "mode1_octave": octaves[1],
+                "mode1_velocity": velocity,
+                "mode1_channel": channel,
+                "mode2_octave": octaves[2],
+                "mode2_velocity": velocity,
+                "mode2_channel": channel,
+                "mode3_octave": octaves[3],
+                "mode3_velocity": velocity,
+                "mode3_channel": channel,
+            }
+        )
+    return _with_osmosis_sequence(song, title)
+
+
+def _with_osmosis_sequence(song: dict, title: str) -> dict:
+    """Osmosis part 1 carries the written bass line the first time it is seen."""
+    if title.casefold() != "osmosis" or "mode1_sequence" in song:
         return song
-    channel = int(song.get("midi_channel") or 1)
-    velocity = int(song.get("velocity") or 100)
-    active = 1 if int(book.get("repeat_from") or 2) == 3 else 2
-    octaves = {1: "third", 2: "second", 3: "off"}
-    if not bool(song.get("repeat_octave", True)):
-        octaves[active] = "off"
-    upgraded = dict(song)
-    upgraded.update(
-        {
-            "active_mode": active,
-            "mode1_octave": octaves[1],
-            "mode1_velocity": velocity,
-            "mode1_channel": channel,
-            "mode2_octave": octaves[2],
-            "mode2_velocity": velocity,
-            "mode2_channel": channel,
-            "mode3_octave": octaves[3],
-            "mode3_velocity": velocity,
-            "mode3_channel": channel,
-        }
-    )
-    return upgraded
+    song = dict(song)
+    song["mode1_sequence"] = OSMOSIS_SEQUENCE
+    song["quantize"] = "two"
+    song["active_mode"] = 1
+    return song
 
 
 def _midi_input_from_json(data: dict) -> str | None:
@@ -218,11 +329,18 @@ def _from_json(data: dict) -> Songbook:
         current=current,
         device_name=None if not device else str(device),
         input_channel=int(data.get("input_channel") or 0),
+        kick_channel=int(data.get("kick_channel") or 0),
+        kick_db=_level_db(data.get("kick_db")),
+        snare_channel=int(data.get("snare_channel") or 0),
+        snare_db=_level_db(data.get("snare_db")),
         monitor_volume=min(1.0, max(0.0, float(data.get("monitor_volume") or 0.0))),
         monitor_output=max(0, int(data.get("monitor_output") or 0)),
         midi_input_name=_midi_input_from_json(data),
         mode1_pc=_pc(data, "mode1_pc", "prechorus_pc"),
         mode2_pc=_pc(data, "mode2_pc", "chorus_pc"),
         mode3_pc=_pc(data, "mode3_pc", ""),
-        songs={title: _upgrade_song(song, data) for title, song in cleaned.items()},
+        show_test=bool(data.get("show_test") or False),
+        steampunk=bool(data.get("steampunk") or False),
+        idle_song=str(data.get("idle_song") or EMPTY_SONG),
+        songs={title: _upgrade_song(song, data, title) for title, song in cleaned.items()},
     )

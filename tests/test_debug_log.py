@@ -42,6 +42,40 @@ class DebugLogTests(unittest.TestCase):
         self.assertEqual(loaded[1].edge, "onset")
         self.assertTrue(loaded[1].gate_open)
         self.assertAlmostEqual(loaded[1].rms_db, -18)
+        self.assertEqual(loaded[1].clock_tick, 0)
+        self.assertFalse(loaded[1].clock_running)
+
+    def test_clock_tick_roundtrips_and_old_files_stay_readable(self) -> None:
+        hop = DebugHop(
+            time_s=0.1,
+            rms_db=-20,
+            peak=0.2,
+            midi=38,
+            confidence=0.95,
+            gate_open=True,
+            edge="onset",
+            clock_tick=48,
+            clock_running=True,
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "take.csv"
+            writer = TakeWriter(path, TakeMeta())
+            writer.write([hop])
+            writer.close()
+            _meta, loaded = load_take(path)
+            old = Path(folder) / "old.csv"
+            old.write_text(
+                "# sample_rate=48000 hop_size=256 silence_db=-50.0 attack_db=6.0 "
+                "release_hops=8 confidence=0.75 lowest_note=40\n"
+                "time_s,rms_db,peak,midi,confidence,gate_open,edge\n"
+                "0.0000,-70.00,0.10000,40.00,0.900,0,\n",
+                encoding="utf-8",
+            )
+            _meta, legacy = load_take(old)
+        self.assertEqual(loaded[0].clock_tick, 48)
+        self.assertTrue(loaded[0].clock_running)
+        self.assertEqual(legacy[0].clock_tick, 0)
+        self.assertFalse(legacy[0].clock_running)
 
     def test_replay_finds_each_eighth_and_one_ending(self) -> None:
         levels = [-80] + [-18] * 3 + [-32] * 16 + [-12] * 3 + [-30] * 16 + [-10] * 3 + [-70] * 4

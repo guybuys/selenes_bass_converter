@@ -1,6 +1,8 @@
 import unittest
 from types import SimpleNamespace
 
+import numpy as np
+
 from midicontroller.engine import Engine
 from midicontroller.pedals import pedal_action
 from midicontroller.settings import Settings
@@ -49,6 +51,33 @@ class PedalActionTests(unittest.TestCase):
             self.assertEqual(engine.settings.midi_channel, 9)
             self.assertEqual(engine.settings.velocity, 127)
             self.assertIsNone(engine._voice.note)
+        finally:
+            engine.shutdown()
+
+    def test_a_clock_program_is_kept_for_the_song_list(self) -> None:
+        engine = Engine(Settings())
+        try:
+            engine._on_clock(SimpleNamespace(type="program_change", program=6))
+            self.assertEqual(engine.patch_program, 7)
+            engine._on_clock(SimpleNamespace(type="clock"))
+            self.assertEqual(engine.patch_program, 7)
+        finally:
+            engine.shutdown()
+
+    def test_an_empty_patch_sends_no_note(self) -> None:
+        engine = Engine(Settings(sends_midi=False))
+        sent = []
+        engine._midi.send = lambda events, channel: sent.extend(events)
+        engine._level = SimpleNamespace(push=lambda block: -80.0, reset=lambda: None)
+        engine._pitch = SimpleNamespace(push=lambda block: (0.0, 0.0))
+        engine._gate = SimpleNamespace(
+            open=False, feed=lambda *args: [], acknowledge=lambda rms: None, reset=lambda: None
+        )
+        engine._watch = SimpleNamespace(feed=lambda *args, **kwargs: [], reset=lambda: None)
+        engine._window = 2048
+        try:
+            engine._process_hop(np.zeros(256, dtype=np.float32), engine.settings, "")
+            self.assertEqual(sent, [])
         finally:
             engine.shutdown()
 

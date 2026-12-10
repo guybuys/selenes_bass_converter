@@ -21,6 +21,8 @@ class DebugHop:
     confidence: float
     gate_open: bool
     edge: str
+    clock_tick: int = 0
+    clock_running: bool = False
     samples: np.ndarray | None = None
 
 
@@ -71,14 +73,16 @@ class TakeWriter:
             f"release_hops={meta.release_hops} confidence={meta.confidence} "
             f"lowest_note={meta.lowest_note}\n"
         )
-        self._file.write("time_s,rms_db,peak,midi,confidence,gate_open,edge\n")
+        self._file.write("time_s,rms_db,peak,midi,confidence,gate_open,edge,clock_tick,clock_running\n")
 
     def write(self, hops: list[DebugHop]) -> None:
         for hop in hops:
             open_bit = 1 if hop.gate_open else 0
+            running_bit = 1 if hop.clock_running else 0
             self._file.write(
                 f"{hop.time_s:.4f},{hop.rms_db:.2f},{hop.peak:.5f},"
-                f"{hop.midi:.2f},{hop.confidence:.3f},{open_bit},{hop.edge}\n"
+                f"{hop.midi:.2f},{hop.confidence:.3f},{open_bit},{hop.edge},"
+                f"{hop.clock_tick},{running_bit}\n"
             )
             self.rows += 1
         if hops:
@@ -107,6 +111,8 @@ def load_take(path: Path) -> tuple[TakeMeta, list[DebugHop]]:
                 confidence=float(row["confidence"]),
                 gate_open=row.get("gate_open", "0") == "1",
                 edge=row.get("edge") or "",
+                clock_tick=_clock_tick(row.get("clock_tick")),
+                clock_running=row.get("clock_running", "0") == "1",
             )
         )
     return meta, hops
@@ -188,6 +194,15 @@ def summary_line(events: list[tuple[float, str]]) -> str:
     if close:
         parts.append(f"{close} onsets closer than 70 ms")
     return " · ".join(parts)
+
+
+def _clock_tick(value: str | None) -> int:
+    if not value:
+        return 0
+    try:
+        return int(value)
+    except ValueError:
+        return 0
 
 
 def _parse_meta(line: str) -> TakeMeta:

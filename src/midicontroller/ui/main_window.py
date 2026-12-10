@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -17,7 +18,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMainWindow,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -44,7 +47,51 @@ QPushButton:checked {
 }
 """
 
+_STEAMPUNK_TITLE = "font-size: 22px; font-weight: 700; color: #e6c27a;"
+_PLAIN_TITLE = "font-size: 22px; font-weight: 700;"
+_STEAMPUNK_BAR = """
+QWidget#modeBar {
+    background: #1a120c;
+    border: 1px solid #8a6a3b;
+    border-radius: 10px;
+}
+"""
+_STEAMPUNK_SIGNAL = """
+QGroupBox#signalPanel {
+    background: #1a120c;
+    border: 1px solid #8a6a3b;
+    border-radius: 10px;
+    margin-top: 14px;
+    color: #e6c27a;
+    font-weight: 600;
+}
+QGroupBox#signalPanel::title {
+    subcontrol-origin: margin;
+    left: 12px;
+    padding: 0 4px;
+}
+QGroupBox#signalPanel QLabel {
+    color: #e6c27a;
+}
+"""
+_STEAMPUNK_COMBO = """
+QComboBox {
+    background: #2a1c12;
+    color: #e6c27a;
+    border: 1px solid #8a6a3b;
+    border-radius: 6px;
+    padding: 4px 8px;
+}
+QComboBox QAbstractItemView {
+    background: #2a1c12;
+    color: #e6c27a;
+    selection-background-color: #6b4e2e;
+}
+"""
+_BRASS = {"#4a5568": "#a89060", "#9a6412": "#e0a050", "#1e7a4a": "#d7b56d"}
+
 from midicontroller.analyze import analyze_samples, high_band_db
+from midicontroller.clock import describe
 from midicontroller.debug_log import (
     DEBUG_SECONDS,
     TakeWriter,
@@ -68,13 +115,17 @@ from midicontroller.notes import (
 )
 from midicontroller.settings import LOWEST_NOTE_CHOICES, Settings, resolve_mode, save_settings
 from midicontroller.songs import (
+    EMPTY_SONG,
     add_song,
     load_songbook,
     remember,
     save_songbook,
     settings_from_song,
+    song_for_program,
 )
-from midicontroller.ui.meter import LevelMeter
+from midicontroller.ui.lamps import TriggerLamp
+from midicontroller.ui.meter import LevelMeter, ThresholdMeter
+from midicontroller.ui.steps import SequenceSteps
 from midicontroller.ui.take_plot import TakePlot
 from midicontroller.ui.tuner import TunerBar
 
@@ -93,6 +144,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Bass Converter")
         self.resize(880, 920)
         self._editor_mode = 2
+        self._handled_patch: int | None = None
         self._book = load_songbook()
         save_songbook(self._book)
         self._song_guard = False
@@ -134,9 +186,34 @@ class MainWindow(QMainWindow):
 
     def _mode_bar(self) -> QWidget:
         bar = QWidget()
+        bar.setObjectName("modeBar")
         layout = QVBoxLayout(bar)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
+        self.song_title = QLabel(self._book.current or "—")
+        self.song_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.song_title.setStyleSheet(_PLAIN_TITLE)
+        self.song_title.setToolTip("The song that is selected. This stays visible while the settings scroll.")
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        title_row.addWidget(self.song_title, 1)
+        self.settings_button = QPushButton("Settings")
+        self.settings_button.setMinimumHeight(36)
+        self.settings_button.setToolTip(
+            "Audio device, the bass, kick and snare channels, and the FCB1010 MIDI input."
+        )
+        self.settings_button.clicked.connect(self._open_settings)
+        title_row.addWidget(self.settings_button)
+        self.skin_button = QPushButton("Steampunk")
+        self.skin_button.setCheckable(True)
+        self.skin_button.setMinimumHeight(36)
+        self.skin_button.setToolTip(
+            "Brass look for the song name, the song list and the signal panel. "
+            "The rest of the window stays plain. Click again to switch back."
+        )
+        self.skin_button.toggled.connect(self._skin_toggled)
+        title_row.addWidget(self.skin_button)
+        layout.addLayout(title_row)
         row = QHBoxLayout()
         row.setSpacing(8)
         self.mode_stop = QPushButton("Stop")
@@ -164,11 +241,20 @@ class MainWindow(QMainWindow):
         self._modes.idClicked.connect(self._mode_clicked)
         self.mode_caption = QLabel("Stopped")
         self.mode_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.clock_label = QLabel("Clock —")
+        self.clock_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.clock_label.setToolTip(
+            "MainStage sends MIDI clock to bass2clock. "
+            "Add a concert-level External Instrument, set its MIDI output to bass2clock, "
+            "and turn on Send MIDI Clock. Press play in MainStage."
+        )
         row.addWidget(self.mode_stop)
         row.addWidget(self.mode_song)
         row.addWidget(self.tuner)
         layout.addLayout(row)
         layout.addWidget(self.mode_caption)
+        layout.addWidget(self.clock_label)
+        self.mode_bar = bar
         return bar
 
     def _settings_box(self) -> QWidget:
@@ -182,9 +268,54 @@ class MainWindow(QMainWindow):
         self.song_combo = QComboBox()
         self.song_combo.setToolTip("Settings for this song. The audio device stays as it is.")
         self.song_combo.currentIndexChanged.connect(self._song_changed)
+        self.song_pc = QSpinBox()
+        self.song_pc.setRange(0, 128)
+        self.song_pc.setSpecialValueText("Off")
+        self.song_pc.setToolTip(
+            "Program change on bass2clock that selects this song. "
+            "The foot controller uses its own input and does not select songs."
+        )
+        self.song_pc.valueChanged.connect(self._setting_changed)
+        self.bass_convert = QCheckBox("Bass")
+        self.bass_convert.setToolTip("Convert the bass to MIDI while this song is selected.")
+        self.bass_convert.toggled.connect(self._setting_changed)
+        self.drums_convert = QCheckBox("Drums")
+        self.drums_convert.setToolTip(
+            "Send kick and snare for this song, from the channels in Settings. "
+            "The notes below go out on channel 10. Other songs leave this off."
+        )
+        self.drums_convert.toggled.connect(self._setting_changed)
+        convert_row = QWidget()
+        convert_layout = QHBoxLayout(convert_row)
+        convert_layout.setContentsMargins(0, 0, 0, 0)
+        convert_layout.addWidget(self.bass_convert)
+        convert_layout.addWidget(self.drums_convert)
+        convert_layout.addStretch(1)
+        self.empty_patch = QCheckBox("Empty patch")
+        self.empty_patch.setToolTip(
+            "Programs on bass2clock that belong to no song select this one and send no bass notes. "
+            "Turning it off here gives that role back to Empty."
+        )
+        self.empty_patch.toggled.connect(self._empty_toggled)
+        self.patch_label = QLabel("Patch —")
         new_song = QPushButton("New song")
         new_song.clicked.connect(self._new_song)
         song_form.addRow(self.song_combo)
+        song_form.addRow("Program", self.song_pc)
+        song_form.addRow("Convert", convert_row)
+        self.kick_note = self._note_combo("MIDI note for the kick, on channel 10.")
+        self.snare_note = self._note_combo("MIDI note for the snare, on channel 10.")
+        self.drum_notes = QWidget()
+        note_row = QHBoxLayout(self.drum_notes)
+        note_row.setContentsMargins(0, 0, 0, 0)
+        note_row.addWidget(QLabel("Kick"))
+        note_row.addWidget(self.kick_note, 1)
+        note_row.addWidget(QLabel("Snare"))
+        note_row.addWidget(self.snare_note, 1)
+        self.drum_notes.setVisible(False)
+        song_form.addRow(self.drum_notes)
+        song_form.addRow(self.empty_patch)
+        song_form.addRow(self.patch_label)
         song_form.addRow(new_song)
         self._fill_songs()
 
@@ -193,7 +324,34 @@ class MainWindow(QMainWindow):
         self.device_combo = QComboBox()
         self.device_combo.currentIndexChanged.connect(self._device_changed)
         self.channel_combo = QComboBox()
+        self.channel_combo.setToolTip("Bass input on the selected device. This channel is converted to MIDI.")
         self.channel_combo.currentIndexChanged.connect(self._setting_changed)
+        self.kick_combo = QComboBox()
+        self.kick_combo.setToolTip("Kick input on the same device. Saved for the drum layer.")
+        self.kick_combo.currentIndexChanged.connect(self._setting_changed)
+        self.snare_combo = QComboBox()
+        self.snare_combo.setToolTip("Snare input on the same device. Saved for the drum layer.")
+        self.snare_combo.currentIndexChanged.connect(self._setting_changed)
+        self.kick_level = QDoubleSpinBox()
+        self.kick_level.setRange(-60.0, 0.0)
+        self.kick_level.setDecimals(1)
+        self.kick_level.setSingleStep(1.0)
+        self.kick_level.setSuffix(" dB")
+        self.kick_level.setToolTip(
+            "Trigger threshold, not a gain. A peak at or above this mark triggers the kick."
+        )
+        self.kick_level.valueChanged.connect(self._setting_changed)
+        self.kick_meter = ThresholdMeter()
+        self.snare_level = QDoubleSpinBox()
+        self.snare_level.setRange(-60.0, 0.0)
+        self.snare_level.setDecimals(1)
+        self.snare_level.setSingleStep(1.0)
+        self.snare_level.setSuffix(" dB")
+        self.snare_level.setToolTip(
+            "Trigger threshold, not a gain. A peak at or above this mark triggers the snare."
+        )
+        self.snare_level.valueChanged.connect(self._setting_changed)
+        self.snare_meter = ThresholdMeter()
         self.output_combo = QComboBox()
         self.output_combo.setToolTip(
             "Playback channel for the monitor. Output 1 is the first channel in TotalMix. "
@@ -219,7 +377,11 @@ class MainWindow(QMainWindow):
         monitor_layout.addWidget(self.monitor)
         monitor_layout.addWidget(self.monitor_label)
         audio_form.addRow("Device", self.device_combo)
-        audio_form.addRow("Input", self.channel_combo)
+        audio_form.addRow("Bass", self.channel_combo)
+        audio_form.addRow("Kick", self.kick_combo)
+        audio_form.addRow("Kick threshold", self._threshold_row(self.kick_level, self.kick_meter))
+        audio_form.addRow("Snare", self.snare_combo)
+        audio_form.addRow("Snare threshold", self._threshold_row(self.snare_level, self.snare_meter))
         audio_form.addRow("Output", self.output_combo)
         audio_form.addRow("Monitor", monitor_row)
         audio_form.addRow(refresh)
@@ -283,26 +445,37 @@ class MainWindow(QMainWindow):
         self.bend.setSuffix(" semitones")
         self.bend.setToolTip("Set the synth pitch bend range to the same value.")
         self.bend.valueChanged.connect(self._setting_changed)
+        self.quantize = QComboBox()
+        self.quantize.addItem("Off", "off")
+        self.quantize.addItem("Beat", "beat")
+        self.quantize.addItem("2 beats", "two")
+        self.quantize.addItem("Bar", "bar")
+        self.quantize.setToolTip(
+            "Send the note on the next beat, two beats, or bar of the MIDI clock. "
+            "A bar is four beats. The note also ends on a grid line. "
+            "Off sends it as soon as the pitch is found. Without a running clock it goes out immediately."
+        )
+        self.quantize.currentIndexChanged.connect(self._setting_changed)
         midi_form.addRow("Octave", octave_row)
         midi_form.addRow(self.pitch_bend)
         midi_form.addRow("Bend range", self.bend)
+        midi_form.addRow("Quantize", self.quantize)
 
         pedals = QGroupBox("Pedals")
         pedal_form = QFormLayout(pedals)
         self.midi_input = QComboBox()
         self.midi_input.setToolTip(
-            "The FCB1010, through the Fireface. MainStage listens only to bass2midi, "
-            "so the three program numbers below never reach it."
+            "The FCB1010. MainStage listens only to bass2midi, "
+            "so the three program numbers never reach it."
         )
         self.midi_input.currentIndexChanged.connect(self._setting_changed)
-        pedal_form.addRow("Input", self.midi_input)
         self._mode_pcs = []
         for number in (1, 2, 3):
             spin = QSpinBox()
             spin.setRange(0, 128)
             spin.setSpecialValueText("Off")
             spin.setToolTip(
-                f"Program change that selects mode {number}. "
+                f"Program change that selects part {number}. "
                 "Press the pedal and use the number shown below."
             )
             spin.valueChanged.connect(self._setting_changed)
@@ -317,6 +490,7 @@ class MainWindow(QMainWindow):
         for number in (1, 2, 3):
             button = QPushButton(str(number))
             button.setCheckable(True)
+            button.setToolTip(f"Part {number}")
             self._repeat_modes.addButton(button, number)
             self._mode_buttons.append(button)
             button_layout.addWidget(button)
@@ -333,7 +507,7 @@ class MainWindow(QMainWindow):
         self.mode_repeat.currentIndexChanged.connect(self._setting_changed)
         self.mode_velocity = QSpinBox()
         self.mode_velocity.setRange(1, 127)
-        self.mode_velocity.setToolTip("How hard the notes in this mode are. 127 is loudest.")
+        self.mode_velocity.setToolTip("How hard the notes in this part are. 127 is loudest.")
         self.mode_velocity.valueChanged.connect(self._setting_changed)
         self.mode_channel = QSpinBox()
         self.mode_channel.setRange(1, 16)
@@ -342,16 +516,45 @@ class MainWindow(QMainWindow):
             "A note that is still sounding is released on its old channel."
         )
         self.mode_channel.valueChanged.connect(self._setting_changed)
+        self.part_drums = QCheckBox("Forward drums")
+        self.part_drums.setVisible(False)
+        self.part_drums.setToolTip(
+            "This part sends the kick and snare. The other parts still show the hit, in red, and do not send it."
+        )
+        self.part_drums.toggled.connect(self._setting_changed)
+        self.sequence_on = QCheckBox("On")
+        self.sequence_on.setToolTip(
+            "Follow the written line on the quantize grid. Off plays the bass itself."
+        )
+        self.sequence_on.toggled.connect(self._setting_changed)
+        self.sequence_edit = QLineEdit()
+        self.sequence_edit.setPlaceholderText("D2 E2 A2 F2")
+        self.sequence_edit.setToolTip(
+            "One written note per quantize step. The line is saved with this part. "
+            "It plays only while On is checked. The first note starts it on the next grid. "
+            "An octave above still matches. A wrong note or a missed step leaves the line."
+        )
+        self.sequence_edit.textChanged.connect(self._setting_changed)
+        sequence_row = QWidget()
+        sequence_layout = QHBoxLayout(sequence_row)
+        sequence_layout.setContentsMargins(0, 0, 0, 0)
+        sequence_layout.addWidget(self.sequence_on)
+        sequence_layout.addWidget(self.sequence_edit, 1)
+        self.sequence_label = QLabel("")
         self.pedal_label = QLabel("Last program —")
         self.pedal_label.setWordWrap(True)
-        pedal_form.addRow(button_row)
+        pedal_form.addRow("Part", button_row)
         pedal_form.addRow("Repeat", self.mode_repeat)
         pedal_form.addRow("Velocity", self.mode_velocity)
         pedal_form.addRow("Channel", self.mode_channel)
+        pedal_form.addRow(self.part_drums)
+        pedal_form.addRow("Sequence", sequence_row)
+        pedal_form.addRow(self.sequence_label)
         pedal_form.addRow(self.pedal_label)
 
-        test = QGroupBox("Test")
-        test_layout = QVBoxLayout(test)
+        self.test_group = QGroupBox("Test")
+        self.test_group.setVisible(False)
+        test_layout = QVBoxLayout(self.test_group)
         test_form_host = QWidget()
         test_form = QFormLayout(test_form_host)
         test_form.setContentsMargins(0, 0, 0, 0)
@@ -389,18 +592,49 @@ class MainWindow(QMainWindow):
         test_layout.addWidget(self.open_button)
         test_layout.addWidget(self.analyze_button)
         test_layout.addWidget(self.record_label)
+        self.midi_monitor = QCheckBox("MIDI monitor")
+        self.midi_monitor.setToolTip(
+            "Show notes, program changes and controllers from the pedals and from bass2clock. "
+            "Clock ticks stay hidden."
+        )
+        self.midi_monitor.toggled.connect(self._midi_monitor_toggled)
+        self.midi_log = QPlainTextEdit()
+        self.midi_log.setReadOnly(True)
+        self.midi_log.setFixedHeight(96)
+        self.midi_log.setVisible(False)
+        self.midi_log.setToolTip("Newest messages at the bottom.")
+        test_layout.addWidget(self.midi_monitor)
+        test_layout.addWidget(self.midi_log)
+
+        self._setup_dialog = QDialog(self)
+        self._setup_dialog.setWindowTitle("Settings")
+        self._setup_dialog.setMinimumWidth(440)
+        setup = QVBoxLayout(self._setup_dialog)
+        setup.addWidget(audio)
+        fcb = QGroupBox("FCB1010")
+        fcb_form = QFormLayout(fcb)
+        fcb_form.addRow("MIDI input", self.midi_input)
+        setup.addWidget(fcb)
+        self.show_test = QCheckBox("Show test window")
+        self.show_test.setToolTip("Record, analyze, the gate test and the MIDI monitor.")
+        self.show_test.toggled.connect(self._setting_changed)
+        setup.addWidget(self.show_test)
+        close_settings = QPushButton("Close")
+        close_settings.clicked.connect(self._setup_dialog.hide)
+        setup.addWidget(close_settings)
 
         outer.addWidget(song)
-        outer.addWidget(audio)
         outer.addWidget(measure)
         outer.addWidget(midi)
         outer.addWidget(pedals)
-        outer.addWidget(test)
+        outer.addWidget(self.test_group)
         outer.addStretch(1)
         return panel
 
     def _readout_box(self) -> QWidget:
         box = QGroupBox("Signal")
+        box.setObjectName("signalPanel")
+        self.signal_box = box
         layout = QVBoxLayout(box)
         self.meter = LevelMeter()
         self.level_label = QLabel("— dB")
@@ -417,8 +651,32 @@ class MainWindow(QMainWindow):
         self.detail_label.setWordWrap(True)
         layout.addWidget(self.meter)
         layout.addWidget(self.level_label)
+        self.drum_lamps = QWidget()
+        lamp_layout = QHBoxLayout(self.drum_lamps)
+        lamp_layout.setContentsMargins(0, 0, 0, 0)
+        lamp_layout.setSpacing(8)
+        self.kick_lamp = TriggerLamp("Kick")
+        self.snare_lamp = TriggerLamp("Snare")
+        self.kick_lamp.setToolTip(
+            "Green when the kick is sent. Red when this part holds it back. "
+            "Click to send the kick note on channel 10 at this part's velocity."
+        )
+        self.snare_lamp.setToolTip(
+            "Green when the snare is sent. Red when this part holds it back. "
+            "Click to send the snare note on channel 10 at this part's velocity."
+        )
+        self.kick_lamp.clicked.connect(lambda: self._preview_drum("kick"))
+        self.snare_lamp.clicked.connect(lambda: self._preview_drum("snare"))
+        lamp_layout.addWidget(self.kick_lamp)
+        lamp_layout.addWidget(self.snare_lamp)
+        self.drum_lamps.setVisible(False)
+        layout.addWidget(self.drum_lamps)
         layout.addStretch(1)
         layout.addWidget(self.note_label)
+        self.steps = SequenceSteps()
+        self.steps.setVisible(False)
+        self.steps.setToolTip("One block per step of this part's sequence. The current step is lit.")
+        layout.addWidget(self.steps)
         layout.addWidget(self.tuner_bar)
         layout.addWidget(self.detail_label)
         self.plot = TakePlot()
@@ -446,16 +704,27 @@ class MainWindow(QMainWindow):
             self.octave,
             self.pitch_bend,
             self.bend,
+            self.quantize,
             self.mode_repeat,
             self.mode_velocity,
             self.mode_channel,
             *self._mode_pcs,
             self.monitor,
+            self.kick_level,
+            self.snare_level,
             self.test_mode,
             self.mode_stop,
             self.tuner,
             self.mode_song,
             self.end_drum,
+            self.song_pc,
+            self.empty_patch,
+            self.bass_convert,
+            self.drums_convert,
+            self.kick_note,
+            self.snare_note,
+            self.show_test,
+            self.skin_button,
         ):
             widget.blockSignals(True)
         self.silence.setValue(settings.silence_db)
@@ -464,10 +733,13 @@ class MainWindow(QMainWindow):
         self.octave.setValue(settings.octave)
         self.pitch_bend.setChecked(settings.pitch_bend)
         self.bend.setValue(settings.bend_semitones)
+        self._set_combo(self.quantize, settings.quantize)
         for spin, number in zip(self._mode_pcs, (1, 2, 3), strict=True):
             spin.setValue(getattr(settings, f"mode{number}_pc"))
         self._show_mode(settings)
         self.monitor.setValue(int(round(settings.monitor_volume * 100)))
+        self.kick_level.setValue(settings.kick_db)
+        self.snare_level.setValue(settings.snare_db)
         self.test_mode.setChecked(settings.test_mode)
         if self.engine.running and settings.tuner:
             self.tuner.setChecked(True)
@@ -476,6 +748,17 @@ class MainWindow(QMainWindow):
         else:
             self.mode_stop.setChecked(True)
         self._set_combo(self.end_drum, settings.end_drum)
+        idle = self._book.current == self._book.idle_song
+        self.empty_patch.setChecked(idle)
+        self.bass_convert.setChecked(False if idle else settings.sends_midi)
+        self.bass_convert.setEnabled(not idle)
+        self.drums_convert.setChecked(settings.sends_drums)
+        self.kick_note.setCurrentIndex(max(0, self.kick_note.findData(settings.kick_note)))
+        self.snare_note.setCurrentIndex(max(0, self.snare_note.findData(settings.snare_note)))
+        self.show_test.setChecked(settings.show_test)
+        self.skin_button.setChecked(settings.steampunk)
+        self.song_pc.setEnabled(not idle)
+        self.song_pc.setValue(0 if idle else settings.song_pc)
         for widget in (
             self.silence,
             self.attack,
@@ -483,19 +766,33 @@ class MainWindow(QMainWindow):
             self.octave,
             self.pitch_bend,
             self.bend,
+            self.quantize,
             self.mode_repeat,
             self.mode_velocity,
             self.mode_channel,
             *self._mode_pcs,
             self.monitor,
+            self.kick_level,
+            self.snare_level,
             self.test_mode,
             self.mode_stop,
             self.tuner,
             self.mode_song,
             self.end_drum,
+            self.song_pc,
+            self.empty_patch,
+            self.bass_convert,
+            self.drums_convert,
+            self.kick_note,
+            self.snare_note,
+            self.show_test,
+            self.skin_button,
         ):
             widget.blockSignals(False)
-        self._channels_for_current_device(settings.input_channel)
+        self._apply_skin()
+        self._channels_for_current_device(
+            settings.input_channel, settings.kick_channel, settings.snare_channel
+        )
         self._outputs_for_current_device(settings.monitor_output)
         self._populate_midi_inputs(settings.midi_input_name)
         self._update_hints()
@@ -527,16 +824,41 @@ class MainWindow(QMainWindow):
                 return row
         return 0
 
-    def _channels_for_current_device(self, preferred: int) -> None:
+    def _channels_for_current_device(
+        self, preferred: int, kick: int | None = None, snare: int | None = None
+    ) -> None:
+        if kick is None and self.kick_combo.count():
+            kick = self.kick_combo.currentData()
+        if snare is None and self.snare_combo.count():
+            snare = self.snare_combo.currentData()
+        self._fill_input(self.channel_combo, preferred)
+        self._fill_input(self.kick_combo, 0 if kick is None else int(kick))
+        self._fill_input(self.snare_combo, 0 if snare is None else int(snare))
+
+    def _threshold_row(self, spin: QDoubleSpinBox, meter: ThresholdMeter) -> QWidget:
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        spin.setMaximumWidth(110)
+        layout.addWidget(spin)
+        layout.addWidget(meter, 1)
+        return row
+
+    def _fill_input(self, combo: QComboBox, preferred: int) -> None:
         device = self._selected_device()
         count = device.channels if device else 1
-        self.channel_combo.blockSignals(True)
-        self.channel_combo.clear()
+        combo.blockSignals(True)
+        combo.clear()
         for channel in range(count):
-            self.channel_combo.addItem(f"Input {channel + 1}", channel)
-        choice = min(preferred, count - 1)
-        self.channel_combo.setCurrentIndex(max(0, choice))
-        self.channel_combo.blockSignals(False)
+            combo.addItem(f"Input {channel + 1}", channel)
+        combo.setCurrentIndex(min(max(0, preferred), count - 1))
+        combo.blockSignals(False)
+
+    def _open_settings(self) -> None:
+        self._setup_dialog.show()
+        self._setup_dialog.raise_()
+        self._setup_dialog.activateWindow()
 
     def _outputs_for_current_device(self, preferred: int) -> None:
         device = self._selected_device()
@@ -561,6 +883,14 @@ class MainWindow(QMainWindow):
                 return device
         return None
 
+    def _note_combo(self, tip: str) -> QComboBox:
+        box = QComboBox()
+        for midi in range(24, 73):
+            box.addItem(note_name(midi), midi)
+        box.setToolTip(tip)
+        box.currentIndexChanged.connect(self._setting_changed)
+        return box
+
     def _set_combo(self, combo: QComboBox, value: int) -> None:
         combo.blockSignals(True)
         index = combo.findData(value)
@@ -571,11 +901,17 @@ class MainWindow(QMainWindow):
         base = self.engine.settings
         device_name = self.device_combo.currentData()
         channel = self.channel_combo.currentData()
+        kick = self.kick_combo.currentData()
+        snare = self.snare_combo.currentData()
         lowest = self.lowest.currentData()
         draft = replace(
             base,
             device_name=None if device_name is None else str(device_name),
             input_channel=0 if channel is None else int(channel),
+            kick_channel=0 if kick is None else int(kick),
+            snare_channel=0 if snare is None else int(snare),
+            kick_db=self.kick_level.value(),
+            snare_db=self.snare_level.value(),
             monitor_volume=self.monitor.value() / 100.0,
             monitor_output=0 if self.output_combo.currentData() is None else int(self.output_combo.currentData()),
             octave=self.octave.value(),
@@ -585,6 +921,14 @@ class MainWindow(QMainWindow):
             confidence=self.confidence.value(),
             pitch_bend=self.pitch_bend.isChecked(),
             bend_semitones=self.bend.value(),
+            quantize=str(self.quantize.currentData() or "off"),
+            song_pc=0 if self.empty_patch.isChecked() else self.song_pc.value(),
+            sends_midi=self.bass_convert.isChecked() and not self.empty_patch.isChecked(),
+            sends_drums=self.drums_convert.isChecked(),
+            kick_note=36 if self.kick_note.currentData() is None else int(self.kick_note.currentData()),
+            snare_note=38 if self.snare_note.currentData() is None else int(self.snare_note.currentData()),
+            show_test=self.show_test.isChecked(),
+            steampunk=self.skin_button.isChecked(),
             test_mode=self.test_mode.isChecked(),
             tuner=self.tuner.isChecked(),
             end_drum=str(self.end_drum.currentData() or "snare"),
@@ -600,6 +944,9 @@ class MainWindow(QMainWindow):
                     f"mode{self._editor_mode}_octave": str(self.mode_repeat.currentData() or "second"),
                     f"mode{self._editor_mode}_velocity": self.mode_velocity.value(),
                     f"mode{self._editor_mode}_channel": self.mode_channel.value(),
+                    f"mode{self._editor_mode}_sequence": self.sequence_edit.text(),
+                    f"mode{self._editor_mode}_sequence_on": self.sequence_on.isChecked(),
+                    f"mode{self._editor_mode}_drums": self.part_drums.isChecked(),
                 },
             )
         return resolve_mode(draft)
@@ -628,6 +975,62 @@ class MainWindow(QMainWindow):
         self.song_combo.blockSignals(False)
         self._song_guard = False
 
+    def _empty_toggled(self, checked: bool) -> None:
+        if self._song_guard:
+            return
+        if checked:
+            previous = self._book.idle_song
+            if previous in self._book.songs and previous != self._book.current:
+                self._book.songs[previous]["sends_midi"] = True
+            self._book.idle_song = self._book.current
+            self.song_pc.blockSignals(True)
+            self.song_pc.setValue(0)
+            self.song_pc.blockSignals(False)
+            self.song_pc.setEnabled(False)
+            self.bass_convert.blockSignals(True)
+            self.bass_convert.setChecked(False)
+            self.bass_convert.setEnabled(False)
+            self.bass_convert.blockSignals(False)
+        elif self._book.idle_song == self._book.current:
+            if EMPTY_SONG not in self._book.songs:
+                self._book.songs[EMPTY_SONG] = {
+                    "sends_midi": False,
+                    "song_pc": 0,
+                    "quantize": "off",
+                    "repeat_octave": False,
+                }
+            self._book.songs[EMPTY_SONG]["sends_midi"] = False
+            self._book.songs[EMPTY_SONG]["song_pc"] = 0
+            self._book.idle_song = EMPTY_SONG
+            self.song_pc.setEnabled(True)
+            self.bass_convert.setEnabled(True)
+        else:
+            self.song_pc.setEnabled(True)
+            self.bass_convert.setEnabled(True)
+        self._setting_changed()
+
+    def _apply_patch_program(self) -> None:
+        program = self.engine.patch_program
+        if program is None:
+            return
+        self.patch_label.setText(f"Patch {program}")
+        if program == self._handled_patch:
+            return
+        self._handled_patch = program
+        title = song_for_program(self._book, program)
+        if title is None or title == self._book.current:
+            return
+        remember(self._book, self._collect())
+        self._book.current = title
+        self._fill_songs()
+        self._show_current_song()
+
+    def _midi_monitor_toggled(self, checked: bool) -> None:
+        self.engine.set_midi_monitor(checked)
+        self.midi_log.setVisible(checked)
+        if not checked:
+            self.midi_log.clear()
+
     def _song_changed(self) -> None:
         if self._song_guard:
             return
@@ -654,16 +1057,19 @@ class MainWindow(QMainWindow):
         self._song_guard = True
         self._load_widgets(settings)
         self._song_guard = False
+        self.engine.release_notes()
         self._saved = settings
         try:
             self.engine.apply(settings)
         except Exception as exc:
             self.statusBar().showMessage(str(exc))
             self._sync_mode()
+            self._show_song_title()
             return
         save_songbook(self._book)
         save_settings(settings)
         self._sync_mode()
+        self._show_song_title()
 
     def _mode_clicked(self, mode_id: int) -> None:
         if mode_id == 0:
@@ -724,13 +1130,31 @@ class MainWindow(QMainWindow):
         button = self._repeat_modes.button(mode)
         if button is not None:
             button.setChecked(True)
-        for widget in (self.mode_repeat, self.mode_velocity, self.mode_channel):
+        for widget in (
+            self.mode_repeat,
+            self.mode_velocity,
+            self.mode_channel,
+            self.sequence_on,
+            self.sequence_edit,
+            self.part_drums,
+        ):
             widget.blockSignals(True)
         index = self.mode_repeat.findData(getattr(settings, f"mode{mode}_octave"))
         self.mode_repeat.setCurrentIndex(index if index >= 0 else 0)
         self.mode_velocity.setValue(getattr(settings, f"mode{mode}_velocity"))
         self.mode_channel.setValue(getattr(settings, f"mode{mode}_channel"))
-        for widget in (self.mode_repeat, self.mode_velocity, self.mode_channel):
+        self.sequence_on.setChecked(bool(getattr(settings, f"mode{mode}_sequence_on")))
+        self.sequence_edit.setText(getattr(settings, f"mode{mode}_sequence"))
+        self.part_drums.setChecked(bool(getattr(settings, f"mode{mode}_drums")))
+        self._show_sequence_editor()
+        for widget in (
+            self.mode_repeat,
+            self.mode_velocity,
+            self.mode_channel,
+            self.sequence_on,
+            self.sequence_edit,
+            self.part_drums,
+        ):
             widget.blockSignals(False)
 
     def _repeat_mode_clicked(self, mode_id: int) -> None:
@@ -781,25 +1205,27 @@ class MainWindow(QMainWindow):
                 f"Window {window} samples · first note after about {ms:.0f} ms"
             )
             self.mode_caption.setText("Stopped")
-            self.mode_caption.setStyleSheet("color: #4a5568; font-weight: 600;")
+            self.mode_caption.setStyleSheet(self._ink("#4a5568"))
         elif settings.tuner:
             self.window_label.setText(f"Tuner listens down to B0 · about {ms:.0f} ms")
             self.mode_caption.setText("Muted · no MIDI")
-            self.mode_caption.setStyleSheet("color: #9a6412; font-weight: 600;")
+            self.mode_caption.setStyleSheet(self._ink("#9a6412"))
         else:
             self.window_label.setText(
                 f"Window {window} samples · first note after about {ms:.0f} ms"
             )
             self.mode_caption.setText("Active · MIDI on")
-            self.mode_caption.setStyleSheet("color: #1e7a4a; font-weight: 600;")
+            self.mode_caption.setStyleSheet(self._ink("#1e7a4a"))
         self.monitor_label.setText(f"{self.monitor.value()}%")
         semitones = settings.octave * 12
         self.octave_hint.setText(f"{semitones:+d} semitones")
+        self.test_group.setVisible(self.show_test.isChecked())
         self.bend.setEnabled(settings.pitch_bend and not settings.test_mode and not settings.tuner)
         self.pitch_bend.setEnabled(not settings.test_mode and not settings.tuner)
         self.test_mode.setEnabled(not settings.tuner)
         self.end_drum.setEnabled(settings.test_mode and not settings.tuner)
         self.tuner_bar.setVisible(settings.tuner)
+        self.drum_notes.setVisible(self.drums_convert.isChecked())
 
     def _show_plot(self, hops) -> None:
         high = None
@@ -915,6 +1341,38 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self.record_label.setText(str(exc))
 
+    def _skin_toggled(self, _checked: bool) -> None:
+        self._apply_skin()
+        self._setting_changed()
+
+    def _ink(self, plain: str) -> str:
+        color = _BRASS.get(plain, plain) if self.skin_button.isChecked() else plain
+        return f"color: {color}; font-weight: 600;"
+
+    def _apply_skin(self) -> None:
+        """Colors and frames only. No widget is replaced and no signal is rewired."""
+        if self.skin_button.isChecked():
+            self.mode_bar.layout().setContentsMargins(10, 8, 10, 8)
+            self.mode_bar.setStyleSheet(_STEAMPUNK_BAR)
+            self.song_title.setStyleSheet(_STEAMPUNK_TITLE)
+            self.song_combo.setStyleSheet(_STEAMPUNK_COMBO)
+            self.signal_box.setStyleSheet(_STEAMPUNK_SIGNAL)
+        else:
+            self.mode_bar.layout().setContentsMargins(0, 0, 0, 0)
+            self.mode_bar.setStyleSheet("")
+            self.song_title.setStyleSheet(_PLAIN_TITLE)
+            self.song_combo.setStyleSheet("")
+            self.signal_box.setStyleSheet("")
+        self._update_hints()
+        self._show_clock()
+
+    def _show_clock(self) -> None:
+        view = self.engine.clock_view()
+        self.clock_label.setText(describe(view))
+        plain = "#1e7a4a" if view.running and view.fresh else "#4a5568"
+        color = _BRASS.get(plain, plain) if self.skin_button.isChecked() else plain
+        self.clock_label.setStyleSheet(f"color: {color}; font-weight: 600;")
+
     def _sync_mode(self) -> None:
         buttons = (self.mode_stop, self.mode_song, self.tuner)
         for button in buttons:
@@ -931,7 +1389,33 @@ class MainWindow(QMainWindow):
         self.mode_song.setEnabled(listening)
         self.tuner.setEnabled(listening)
 
+    def _show_sequence_editor(self) -> None:
+        self.sequence_edit.setVisible(self.sequence_on.isChecked())
+
+    def _show_song_title(self) -> None:
+        name = self._book.current or "—"
+        self.song_title.setText(name)
+        self.setWindowTitle(f"Bass Converter — {name}")
+
+    def _preview_drum(self, which: str) -> None:
+        self.engine.preview_drum(which)
+        lamp = self.kick_lamp if which == "kick" else self.snare_lamp
+        lamp.flash()
+
     def _refresh(self) -> None:
+        self.engine.poll_previews()
+        self._apply_patch_program()
+        self._show_song_title()
+        self._show_clock()
+        self._show_sequence_editor()
+        status = self.engine.sequence_status()
+        self.sequence_label.setVisible(bool(status))
+        self.sequence_label.setText(status)
+        names, lit = self.engine.sequence_steps()
+        self.steps.set_steps(names, lit)
+        self.steps.setVisible(bool(names))
+        if self.midi_monitor.isChecked():
+            self.midi_log.setPlainText("\n".join(self.engine.midi_log()))
         snap = self.engine.snapshot()
         now = time.monotonic()
         if snap.peak >= 0.98:
@@ -939,6 +1423,15 @@ class MainWindow(QMainWindow):
         clipping = now < self._clip_until
         shown_db = snap.rms_db if snap.running else -120.0
         self.meter.set_level(shown_db, clipping and snap.running)
+        drums = self.engine.settings.sends_drums
+        self.drum_lamps.setVisible(drums)
+        self.part_drums.setVisible(drums)
+        self.drum_notes.setVisible(drums)
+        self.kick_lamp.set_state(snap.kick_lamp if snap.running and drums else "off")
+        self.snare_lamp.set_state(snap.snare_lamp if snap.running and drums else "off")
+        floor = -120.0
+        self.kick_meter.set_reading(snap.kick_meter if snap.running else floor, self.kick_level.value())
+        self.snare_meter.set_reading(snap.snare_meter if snap.running else floor, self.snare_level.value())
         if snap.running:
             self.level_label.setText(f"{snap.rms_db:5.1f} dB")
         else:

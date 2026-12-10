@@ -2,6 +2,8 @@ import json
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+from midicontroller.notes import clean_sequence
+
 LOWEST_NOTE_CHOICES = (
     (28, "E1"),
     (33, "A1"),
@@ -17,12 +19,18 @@ LOWEST_NOTE_CHOICES = (
 class Settings:
     device_name: str | None = None
     input_channel: int = 0
+    kick_channel: int = 0
+    kick_db: float = -18.0
+    snare_channel: int = 0
+    snare_db: float = -18.0
     monitor_volume: float = 0.0
     monitor_output: int = 0
     midi_input_name: str | None = None
     mode1_pc: int = 0
     mode2_pc: int = 0
     mode3_pc: int = 0
+    show_test: bool = False
+    steampunk: bool = False
     active_mode: int = 2
     mode1_octave: str = "third"
     mode1_velocity: int = 100
@@ -33,6 +41,18 @@ class Settings:
     mode3_octave: str = "off"
     mode3_velocity: int = 100
     mode3_channel: int = 1
+    mode1_sequence: str = ""
+    mode2_sequence: str = ""
+    mode3_sequence: str = ""
+    mode1_sequence_on: bool = False
+    mode2_sequence_on: bool = False
+    mode3_sequence_on: bool = False
+    mode1_drums: bool = False
+    mode2_drums: bool = False
+    mode3_drums: bool = False
+    sequence: str = ""
+    sequence_on: bool = False
+    drums_forward: bool = False
     repeat_from: int = 2
     sample_rate: int = 48000
     hop_size: int = 256
@@ -44,6 +64,12 @@ class Settings:
     confidence: float = 0.75
     pitch_bend: bool = False
     bend_semitones: int = 2
+    quantize: str = "off"
+    song_pc: int = 0
+    sends_midi: bool = True
+    sends_drums: bool = False
+    kick_note: int = 36
+    snare_note: int = 38
     test_mode: bool = False
     tuner: bool = False
     end_drum: str = "snare"
@@ -74,12 +100,18 @@ def resolve_mode(settings: Settings) -> Settings:
     settings = _clamp_modes(settings)
     octave = getattr(settings, f"mode{settings.active_mode}_octave")
     repeat, first = {"off": (False, 2), "third": (True, 3), "second": (True, 2)}[octave]
+    sequence = clean_sequence(getattr(settings, f"mode{settings.active_mode}_sequence"))
+    sequence_on = bool(getattr(settings, f"mode{settings.active_mode}_sequence_on"))
+    drums_forward = bool(getattr(settings, f"mode{settings.active_mode}_drums"))
     return replace(
         settings,
         repeat_octave=repeat,
         repeat_from=first,
         velocity=int(getattr(settings, f"mode{settings.active_mode}_velocity")),
         midi_channel=int(getattr(settings, f"mode{settings.active_mode}_channel")),
+        sequence=sequence,
+        sequence_on=sequence_on,
+        drums_forward=drums_forward,
     )
 
 
@@ -129,12 +161,18 @@ def settings_from_dict(data: dict) -> Settings:
     return resolve_mode(Settings(
         device_name=settings.device_name or None,
         input_channel=max(0, int(settings.input_channel)),
+        kick_channel=max(0, int(settings.kick_channel)),
+        kick_db=_clamp(float(settings.kick_db), -60.0, 0.0),
+        snare_channel=max(0, int(settings.snare_channel)),
+        snare_db=_clamp(float(settings.snare_db), -60.0, 0.0),
         monitor_volume=_clamp(float(settings.monitor_volume), 0.0, 1.0),
         monitor_output=max(0, int(settings.monitor_output)),
         midi_input_name=_midi_input(settings.midi_input_name),
         mode1_pc=int(_clamp(settings.mode1_pc, 0, 128)),
         mode2_pc=int(_clamp(settings.mode2_pc, 0, 128)),
         mode3_pc=int(_clamp(settings.mode3_pc, 0, 128)),
+        show_test=bool(settings.show_test),
+        steampunk=bool(settings.steampunk),
         active_mode=settings.active_mode if settings.active_mode in (1, 2, 3) else 2,
         mode1_octave=settings.mode1_octave if settings.mode1_octave in {"off", "third", "second"} else "second",
         mode1_velocity=int(_clamp(settings.mode1_velocity, 1, 127)),
@@ -145,6 +183,15 @@ def settings_from_dict(data: dict) -> Settings:
         mode3_octave=settings.mode3_octave if settings.mode3_octave in {"off", "third", "second"} else "second",
         mode3_velocity=int(_clamp(settings.mode3_velocity, 1, 127)),
         mode3_channel=int(_clamp(settings.mode3_channel, 1, 16)),
+        mode1_sequence=clean_sequence(settings.mode1_sequence),
+        mode2_sequence=clean_sequence(settings.mode2_sequence),
+        mode3_sequence=clean_sequence(settings.mode3_sequence),
+        mode1_sequence_on=bool(settings.mode1_sequence_on),
+        mode2_sequence_on=bool(settings.mode2_sequence_on),
+        mode3_sequence_on=bool(settings.mode3_sequence_on),
+        mode1_drums=bool(settings.mode1_drums),
+        mode2_drums=bool(settings.mode2_drums),
+        mode3_drums=bool(settings.mode3_drums),
         repeat_from=3 if int(settings.repeat_from) == 3 else 2,
         sample_rate=48000,
         hop_size=256,
@@ -156,6 +203,12 @@ def settings_from_dict(data: dict) -> Settings:
         confidence=_clamp(float(settings.confidence), 0.05, 0.99),
         pitch_bend=bool(settings.pitch_bend),
         bend_semitones=int(_clamp(settings.bend_semitones, 1, 12)),
+        quantize=settings.quantize if settings.quantize in {"off", "beat", "two", "bar"} else "off",
+        song_pc=int(_clamp(settings.song_pc, 0, 128)),
+        sends_midi=bool(settings.sends_midi),
+        sends_drums=bool(settings.sends_drums),
+        kick_note=int(_clamp(settings.kick_note, 0, 127)),
+        snare_note=int(_clamp(settings.snare_note, 0, 127)),
         test_mode=bool(settings.test_mode),
         tuner=bool(settings.tuner),
         end_drum=settings.end_drum if settings.end_drum in ("snare", "hat") else "snare",

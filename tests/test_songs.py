@@ -6,11 +6,14 @@ from pathlib import Path
 from midicontroller.settings import Settings, save_settings
 from midicontroller.songs import (
     DEFAULT_SONG,
+    EMPTY_SONG,
+    Songbook,
     add_song,
     load_songbook,
     remember,
     save_songbook,
     settings_from_song,
+    song_for_program,
 )
 
 
@@ -79,14 +82,20 @@ class SongbookTests(unittest.TestCase):
                     mode2_pc=9,
                     mode3_pc=11,
                     midi_input_name="Fireface UC",
+                    kick_channel=3,
+                    snare_channel=5,
                 ),
             )
             save_songbook(book, root)
             loaded = load_songbook(root)
+        self.assertEqual(loaded.kick_channel, 3)
+        self.assertEqual(loaded.snare_channel, 5)
         self.assertEqual(loaded.mode1_pc, 4)
         self.assertEqual(loaded.mode2_pc, 9)
         self.assertEqual(loaded.mode3_pc, 11)
         current = settings_from_song(loaded)
+        self.assertEqual(current.kick_channel, 3)
+        self.assertEqual(current.snare_channel, 5)
         self.assertEqual(current.midi_input_name, "Fireface UC")
         self.assertEqual(current.active_mode, 2)
         self.assertEqual(current.velocity, 80)
@@ -136,6 +145,93 @@ class SongbookTests(unittest.TestCase):
         self.assertEqual(settings.mode2_octave, "second")
         self.assertEqual(settings.mode3_octave, "off")
         self.assertEqual(settings.repeat_from, 3)
+
+    def test_a_mainstage_program_selects_its_song_or_the_empty_patch(self) -> None:
+        book = Songbook(
+            songs={
+                DEFAULT_SONG: {"song_pc": 4, "sends_midi": True},
+                "Other": {"song_pc": 9, "sends_midi": True},
+                EMPTY_SONG: {"song_pc": 0, "sends_midi": False},
+            },
+            idle_song=EMPTY_SONG,
+        )
+        self.assertEqual(song_for_program(book, 4), DEFAULT_SONG)
+        self.assertEqual(song_for_program(book, 9), "Other")
+        self.assertEqual(song_for_program(book, 2), EMPTY_SONG)
+        book.songs["Also"] = {"song_pc": 4}
+        self.assertIsNone(song_for_program(book, 4))
+        self.assertIsNone(song_for_program(book, 0))
+
+    def test_a_song_can_send_drums_without_bass(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            book = load_songbook(root)
+            add_song(
+                book,
+                "Englishman",
+                Settings(
+                    sends_midi=False,
+                    sends_drums=True,
+                    active_mode=1,
+                    show_test=True,
+                    steampunk=True,
+                    song_pc=8,
+                    mode1_drums=True,
+                    kick_db=-12.0,
+                    snare_db=-24.0,
+                    kick_note=36,
+                    snare_note=37,
+                ),
+            )
+            save_songbook(book, root)
+            loaded = load_songbook(root)
+        self.assertTrue(loaded.show_test)
+        self.assertTrue(loaded.steampunk)
+        settings = settings_from_song(loaded)
+        self.assertFalse(settings.sends_midi)
+        self.assertTrue(settings.sends_drums)
+        self.assertTrue(settings.mode1_drums)
+        self.assertTrue(settings.drums_forward)
+        self.assertEqual(settings.kick_db, -12.0)
+        self.assertEqual(settings.snare_db, -24.0)
+        self.assertEqual(settings.kick_note, 36)
+        self.assertEqual(settings.snare_note, 37)
+        self.assertEqual(settings.song_pc, 8)
+        self.assertTrue(settings.show_test)
+        self.assertTrue(settings.steampunk)
+
+    def test_osmosis_part_one_gains_its_line_once(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "songs.json").write_text(
+                json.dumps({"current": "Osmosis", "songs": {"Osmosis": {"octave": 0, "mode1_octave": "third"}}}),
+                encoding="utf-8",
+            )
+            book = load_songbook(path)
+            self.assertEqual(book.songs["Osmosis"]["mode1_sequence"], "D2 E2 A2 F2 D2 E2 A2 A2")
+            self.assertEqual(book.songs["Osmosis"]["quantize"], "two")
+            self.assertEqual(book.songs["Osmosis"]["active_mode"], 1)
+            book.songs["Osmosis"]["mode1_sequence"] = ""
+            save_songbook(book, path)
+            again = load_songbook(path)
+        self.assertEqual(again.songs["Osmosis"]["mode1_sequence"], "")
+
+    def test_an_old_songbook_gains_an_empty_patch(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "songs.json").write_text(
+                json.dumps(
+                    {
+                        "current": "Let's dance it all away",
+                        "songs": {"Let's dance it all away": {"octave": 1}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            book = load_songbook(path)
+        self.assertIn(EMPTY_SONG, book.songs)
+        self.assertFalse(book.songs[EMPTY_SONG]["sends_midi"])
+        self.assertEqual(song_for_program(book, 12), EMPTY_SONG)
 
     def test_a_blank_name_does_not_replace_the_song(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

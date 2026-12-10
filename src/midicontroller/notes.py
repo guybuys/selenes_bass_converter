@@ -12,6 +12,46 @@ def note_name(midi_note: int) -> str:
     return f"{NOTE_NAMES[midi_note % 12]}{(midi_note // 12) - 1}"
 
 
+def clean_sequence(text) -> str:
+    if not isinstance(text, str):
+        return ""
+    return " ".join(text.replace(",", " ").split())
+
+
+def parse_note_name(token: str) -> int | None:
+    """Read a name such as D2, D#2, or Eb2. The octave follows the MIDI name."""
+    text = token.strip()
+    if len(text) < 2:
+        return None
+    letter = text[0].upper()
+    if letter not in "CDEFGAB":
+        return None
+    rest = text[1:]
+    accidental = 0
+    if rest.startswith("#") or rest.startswith("♯"):
+        accidental = 1
+        rest = rest[1:]
+    elif rest.startswith("b") or rest.startswith("♭"):
+        accidental = -1
+        rest = rest[1:]
+    try:
+        octave = int(rest)
+    except ValueError:
+        return None
+    if octave < -1 or octave > 9:
+        return None
+    midi = (octave + 1) * 12 + (NOTE_NAMES.index(letter) + accidental) % 12
+    if not 0 <= midi <= 127:
+        return None
+    return midi
+
+
+def parse_sequence(text: str) -> tuple[int, ...]:
+    return tuple(
+        note for token in clean_sequence(text).split() if (note := parse_note_name(token)) is not None
+    )
+
+
 def midi_to_hz(midi: float) -> float:
     return 440.0 * 2.0 ** ((midi - 69.0) / 12.0)
 
