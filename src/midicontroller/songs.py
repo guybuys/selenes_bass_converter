@@ -28,6 +28,7 @@ SONG_FIELDS = (
     "velocity",
     "end_drum",
     "active_mode",
+    "start_mode",
     "mode1_octave",
     "mode1_velocity",
     "mode1_channel",

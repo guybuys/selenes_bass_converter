@@ -32,6 +32,7 @@ class Settings:
     show_test: bool = False
     steampunk: bool = False
     active_mode: int = 2
+    start_mode: int = 1
     mode1_octave: str = "third"
     mode1_velocity: int = 100
     mode1_channel: int = 1
@@ -93,6 +94,14 @@ def _midi_input(name) -> str | None:
 
 def _clamp(value: float, low: float, high: float) -> float:
     return min(high, max(low, value))
+
+
+def at_start_part(settings: Settings) -> Settings:
+    """Open the song on its start part. A pedal can leave that until the next song."""
+    part = settings.start_mode if settings.start_mode in (1, 2, 3) else 1
+    if part == settings.active_mode:
+        return resolve_mode(settings)
+    return resolve_mode(replace(settings, active_mode=part))
 
 
 def resolve_mode(settings: Settings) -> Settings:
@@ -174,6 +183,7 @@ def settings_from_dict(data: dict) -> Settings:
         show_test=bool(settings.show_test),
         steampunk=bool(settings.steampunk),
         active_mode=settings.active_mode if settings.active_mode in (1, 2, 3) else 2,
+        start_mode=settings.start_mode if settings.start_mode in (1, 2, 3) else 1,
         mode1_octave=settings.mode1_octave if settings.mode1_octave in {"off", "third", "second"} else "second",
         mode1_velocity=int(_clamp(settings.mode1_velocity, 1, 127)),
         mode1_channel=int(_clamp(settings.mode1_channel, 1, 16)),

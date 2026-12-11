@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from midicontroller.settings import Settings, save_settings
+from midicontroller.settings import Settings, at_start_part, save_settings
 from midicontroller.songs import (
     DEFAULT_SONG,
     EMPTY_SONG,
@@ -199,6 +199,21 @@ class SongbookTests(unittest.TestCase):
         self.assertEqual(settings.song_pc, 8)
         self.assertTrue(settings.show_test)
         self.assertTrue(settings.steampunk)
+
+    def test_a_song_opens_on_its_start_part(self) -> None:
+        opened = at_start_part(
+            Settings(active_mode=2, start_mode=1, mode1_sequence="D2", mode1_sequence_on=True)
+        )
+        self.assertEqual(opened.active_mode, 1)
+        self.assertTrue(opened.sequence_on)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            book = load_songbook(root)
+            remember(book, Settings(start_mode=3, active_mode=1))
+            save_songbook(book, root)
+            loaded = load_songbook(root)
+        self.assertEqual(settings_from_song(loaded).start_mode, 3)
+        self.assertEqual(at_start_part(settings_from_song(loaded)).active_mode, 3)
 
     def test_osmosis_part_one_gains_its_line_once(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

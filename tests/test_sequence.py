@@ -1,5 +1,7 @@
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 from midicontroller.engine import Engine
@@ -250,6 +252,19 @@ class SequenceEngineTests(unittest.TestCase):
             self.assertFalse(engine._sequence.running)
             self.assertIn("clock  CC 123 = 0 ch 1", engine.midi_log())
             self.assertTrue(any(getattr(event, "kind", "") == "note_off" for event in sent))
+        finally:
+            engine.shutdown()
+
+    def test_the_midi_monitor_writes_each_line_to_a_csv(self) -> None:
+        engine = Engine(Settings())
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "midi.csv"
+                engine.set_midi_monitor(True, path)
+                engine._on_clock(SimpleNamespace(type="program_change", program=4, channel=0))
+                text = path.read_text(encoding="utf-8")
+            self.assertIn("time,source,message", text)
+            self.assertIn("clock,PC 5 ch 1", text)
         finally:
             engine.shutdown()
 

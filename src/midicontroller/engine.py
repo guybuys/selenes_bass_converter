@@ -1,6 +1,9 @@
+import csv
 import time
 from collections import deque
 from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
 from threading import RLock
 
 import numpy as np
@@ -81,7 +84,9 @@ class Engine:
         self._quantizer = Quantizer()
         self._sequence = Sequencer()
         self._midi_monitor = False
-        self._midi_log: deque[str] = deque(maxlen=8)
+        self._midi_log: deque[str] = deque(maxlen=200)
+        self._midi_file = None
+        self._midi_writer: csv.writer | None = None
         self._last_program: int | None = None
         self._patch_program: int | None = None
         self._hops = _HopBuffer(self._settings.hop_size)
@@ -350,12 +355,30 @@ class Engine:
         self._pedals.close()
         self._clock_in.close()
         self._midi.close()
+        with self._lock:
+            self._close_midi_file()
 
-    def set_midi_monitor(self, enabled: bool) -> None:
+    def set_midi_monitor(self, enabled: bool, path: Path | None = None) -> None:
         with self._lock:
             self._midi_monitor = enabled
+            self._close_midi_file()
             if not enabled:
                 self._midi_log.clear()
+                return
+            if path is None:
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._midi_file = path.open("w", encoding="utf-8", newline="")
+            self._midi_writer = csv.writer(self._midi_file)
+            self._midi_writer.writerow(["time", "source", "message"])
+            self._midi_file.flush()
+
+    def _close_midi_file(self) -> None:
+        handle = self._midi_file
+        self._midi_file = None
+        self._midi_writer = None
+        if handle is not None:
+            handle.close()
 
     def midi_log(self) -> list[str]:
         with self._lock:
@@ -369,6 +392,11 @@ class Engine:
             return
         with self._lock:
             self._midi_log.append(f"{source}  {text}")
+            if self._midi_writer is not None and self._midi_file is not None:
+                self._midi_writer.writerow(
+                    [datetime.now().strftime("%H:%M:%S.%f")[:-3], source, text]
+                )
+                self._midi_file.flush()
 
     def _release_held(self, channel: int) -> None:
         events = self._sequence.reset() + self._voice.reset()
@@ -388,7 +416,13 @@ class Engine:
                 self._release_held(self._settings.midi_channel)
             return
         if kind == "program_change":
-            self._patch_program = int(message.program) + 1
+            shown = int(message.program) + 1
+            settings = self._settings
+            # MainStage sends the pedal program back out on this port. Those
+            # numbers switch a part and leave the song as it is.
+            if pedal_action(shown, (settings.mode1_pc, settings.mode2_pc, settings.mode3_pc)) is not None:
+                return
+            self._patch_program = shown
             return
         if kind not in {"clock", "start", "stop", "continue", "songpos"}:
             return

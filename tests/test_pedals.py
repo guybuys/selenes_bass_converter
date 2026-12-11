@@ -54,6 +54,16 @@ class PedalActionTests(unittest.TestCase):
         finally:
             engine.shutdown()
 
+    def test_a_part_program_on_the_clock_does_not_select_a_song(self) -> None:
+        engine = Engine(Settings(mode1_pc=13, mode2_pc=14, mode3_pc=15))
+        try:
+            engine._on_clock(SimpleNamespace(type="program_change", program=12))
+            self.assertIsNone(engine.patch_program)
+            engine._on_clock(SimpleNamespace(type="program_change", program=0))
+            self.assertEqual(engine.patch_program, 1)
+        finally:
+            engine.shutdown()
+
     def test_a_clock_program_is_kept_for_the_song_list(self) -> None:
         engine = Engine(Settings())
         try:
