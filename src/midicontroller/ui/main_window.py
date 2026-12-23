@@ -48,6 +48,23 @@ QPushButton:checked {
 """
 
 _PLAIN_TITLE = "font-size: 22px; font-weight: 700;"
+_RETRO_TITLE = 'font-family: Menlo; font-size: 22px; font-weight: 700; color: #39ff6a;'
+_RETRO_MODE = """
+QPushButton {
+    font-size: 16px;
+    font-weight: 600;
+    padding: 10px 16px;
+    border-radius: 8px;
+    border: 1px solid #1f9a44;
+    background: #062406;
+    color: #39ff6a;
+}
+QPushButton:checked {
+    color: #031003;
+    border-color: #39ff6a;
+    background: #39ff6a;
+}
+"""
 
 from midicontroller.analyze import analyze_samples, high_band_db
 from midicontroller.clock import describe
@@ -82,6 +99,7 @@ from midicontroller.songs import (
     settings_from_song,
     song_for_program,
 )
+from midicontroller.ui import look
 from midicontroller.ui.lamps import TriggerLamp
 from midicontroller.ui.parts import PartPedals
 from midicontroller.ui.meter import LevelMeter, ThresholdMeter
@@ -135,12 +153,14 @@ class MainWindow(QMainWindow):
         outer.addWidget(self._mode_bar())
         columns = QHBoxLayout()
         columns.setSpacing(16)
+        self._columns = columns
         settings = QScrollArea()
         settings.setWidgetResizable(True)
         settings.setFrameShape(QScrollArea.Shape.NoFrame)
         settings.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         settings.setMinimumWidth(340)
         settings.setWidget(self._settings_box())
+        self._settings_scroll = settings
         columns.addWidget(settings, 0)
         columns.addWidget(self._readout_box(), 1)
         outer.addLayout(columns, 1)
@@ -217,6 +237,8 @@ class MainWindow(QMainWindow):
         panel.setMinimumWidth(320)
         outer = QVBoxLayout(panel)
         outer.setContentsMargins(0, 0, 0, 0)
+        self._settings_panel = panel
+        self._settings_layout = outer
 
         song = QGroupBox("Song")
         song_form = QFormLayout(song)
@@ -598,6 +620,12 @@ class MainWindow(QMainWindow):
         fcb_form = QFormLayout(fcb)
         fcb_form.addRow("MIDI input", self.midi_input)
         setup.addWidget(fcb)
+        self.retro_look = QCheckBox("Retro look")
+        self.retro_look.setToolTip(
+            "Green phosphor and a terminal font, the same screen as the Art-Net desk."
+        )
+        self.retro_look.toggled.connect(self._setting_changed)
+        setup.addWidget(self.retro_look)
         self.show_test = QCheckBox("Show test window")
         self.show_test.setToolTip("Record, analyze, the gate test and the MIDI monitor.")
         self.show_test.toggled.connect(self._setting_changed)
@@ -708,6 +736,7 @@ class MainWindow(QMainWindow):
             self.kick_note,
             self.snare_note,
             self.idle_cue,
+            self.retro_look,
             self.show_test,
         ):
             widget.blockSignals(True)
@@ -741,6 +770,7 @@ class MainWindow(QMainWindow):
         self.kick_note.setCurrentIndex(max(0, self.kick_note.findData(settings.kick_note)))
         self.snare_note.setCurrentIndex(max(0, self.snare_note.findData(settings.snare_note)))
         self.idle_cue.setValue(settings.idle_cue)
+        self.retro_look.setChecked(settings.retro_look)
         self.show_test.setChecked(settings.show_test)
         self.song_pc.setEnabled(not idle)
         self.song_pc.setValue(0 if idle else settings.song_pc)
@@ -772,6 +802,7 @@ class MainWindow(QMainWindow):
             self.kick_note,
             self.snare_note,
             self.idle_cue,
+            self.retro_look,
             self.show_test,
         ):
             widget.blockSignals(False)
@@ -914,6 +945,7 @@ class MainWindow(QMainWindow):
             kick_note=36 if self.kick_note.currentData() is None else int(self.kick_note.currentData()),
             snare_note=38 if self.snare_note.currentData() is None else int(self.snare_note.currentData()),
             idle_cue=self.idle_cue.value(),
+            retro_look=self.retro_look.isChecked(),
             show_test=self.show_test.isChecked(),
             test_mode=self.test_mode.isChecked(),
             tuner=self.tuner.isChecked(),
@@ -1193,8 +1225,45 @@ class MainWindow(QMainWindow):
         if sync:
             self._sync_mode()
 
+    def _apply_look(self) -> None:
+        enabled = self.retro_look.isChecked()
+        if getattr(self, "_look_on", None) == enabled:
+            return
+        self._look_on = enabled
+        look.apply_look(enabled)
+        # The styled bar is wider than the plain one. Park that extra width in the
+        # gap beside the settings column, so the bar does not sit further left.
+        self._settings_scroll.setMinimumWidth(340 + (look.SCROLL_SHIFT if enabled else 0))
+        self._columns.setSpacing(16 - (look.SCROLL_SHIFT if enabled else 0))
+        # Keep the group-box border clear of the bar. The wider retro bar otherwise
+        # sits on that border, so the bar looks shifted left.
+        self._settings_layout.setContentsMargins(0, 0, 12 if enabled else 0, 0)
+        if enabled:
+            for button in (self.mode_stop, self.mode_song, self.tuner):
+                button.setStyleSheet(_RETRO_MODE)
+            self.song_title.setStyleSheet(_RETRO_TITLE)
+        else:
+            self.mode_stop.setStyleSheet(_MODE_BUTTON % ("#4a5568", "#4a5568"))
+            self.mode_song.setStyleSheet(_MODE_BUTTON % ("#1e7a4a", "#1e7a4a"))
+            self.tuner.setStyleSheet(_MODE_BUTTON % ("#9a6412", "#9a6412"))
+            self.song_title.setStyleSheet(_PLAIN_TITLE)
+        for widget in (
+            self.part_pedals,
+            self.meter,
+            self.kick_meter,
+            self.snare_meter,
+            self.kick_lamp,
+            self.snare_lamp,
+            self.steps,
+            self.tuner_bar,
+        ):
+            widget.update()
+        if hasattr(self, "plot"):
+            self.plot.update()
+
     def _update_hints(self) -> None:
         settings = self._collect()
+        self._apply_look()
         window = pitch_window(
             settings.lowest_note, settings.sample_rate, settings.hop_size, settings.tuner
         )
@@ -1204,17 +1273,20 @@ class MainWindow(QMainWindow):
                 f"Window {window} samples · first note after about {ms:.0f} ms"
             )
             self.mode_caption.setText("Stopped")
-            self.mode_caption.setStyleSheet("color: #4a5568; font-weight: 600;")
+            stopped = look.DIM if look.retro() else "#4a5568"
+            self.mode_caption.setStyleSheet(f"color: {stopped}; font-weight: 600;")
         elif settings.tuner:
             self.window_label.setText(f"Tuner listens down to B0 · about {ms:.0f} ms")
             self.mode_caption.setText("Muted · no MIDI")
-            self.mode_caption.setStyleSheet("color: #9a6412; font-weight: 600;")
+            warn = look.WARN if look.retro() else "#9a6412"
+            self.mode_caption.setStyleSheet(f"color: {warn}; font-weight: 600;")
         else:
             self.window_label.setText(
                 f"Window {window} samples · first note after about {ms:.0f} ms"
             )
             self.mode_caption.setText("Active · MIDI on")
-            self.mode_caption.setStyleSheet("color: #1e7a4a; font-weight: 600;")
+            active = look.FG if look.retro() else "#1e7a4a"
+            self.mode_caption.setStyleSheet(f"color: {active}; font-weight: 600;")
         self.monitor_label.setText(f"{self.monitor.value()}%")
         semitones = settings.octave * 12
         self.octave_hint.setText(f"{semitones:+d} semitones")
@@ -1343,7 +1415,10 @@ class MainWindow(QMainWindow):
     def _show_clock(self) -> None:
         view = self.engine.clock_view()
         self.clock_label.setText(describe(view))
-        color = "#1e7a4a" if view.running and view.fresh else "#4a5568"
+        if look.retro():
+            color = look.FG if view.running and view.fresh else look.DIM
+        else:
+            color = "#1e7a4a" if view.running and view.fresh else "#4a5568"
         self.clock_label.setStyleSheet(f"color: {color}; font-weight: 600;")
 
     def _sync_mode(self) -> None:

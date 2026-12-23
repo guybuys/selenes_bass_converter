@@ -2,6 +2,8 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QWidget
 
+from midicontroller.ui import look
+
 
 class SequenceSteps(QWidget):
     """One block per written step. The current step is lit."""
@@ -30,9 +32,16 @@ class SequenceSteps(QWidget):
         for index, name in enumerate(self._names):
             box = QRectF(index * (width + gap), 4, max(1.0, width), height)
             lit = index == self._lit
-            painter.setPen(QColor("#1e7a4a") if lit else QColor("#3d444d"))
-            painter.setBrush(QColor("#1e7a4a") if lit else QColor("#24282d"))
+            if look.retro():
+                painter.setPen(QColor(look.FG) if lit else QColor(look.DIM))
+                painter.setBrush(QColor(look.LIT) if lit else QColor(look.PANEL))
+            else:
+                painter.setPen(QColor("#1e7a4a") if lit else QColor("#3d444d"))
+                painter.setBrush(QColor("#1e7a4a") if lit else QColor("#24282d"))
             painter.drawRoundedRect(box, 6, 6)
-            painter.setPen(QColor("#ffffff") if lit else QColor("#c5c5c5"))
+            if look.retro():
+                painter.setPen(QColor(look.FG) if lit else QColor(look.DIM))
+            else:
+                painter.setPen(QColor("#ffffff") if lit else QColor("#c5c5c5"))
             painter.drawText(box, Qt.AlignmentFlag.AlignCenter, name)
         painter.end()

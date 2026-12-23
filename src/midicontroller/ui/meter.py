@@ -4,6 +4,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QWidget
 
+from midicontroller.ui import look
+
 METER_FLOOR_DB = -60.0
 
 
@@ -24,18 +26,24 @@ class LevelMeter(QWidget):
         del event
         painter = QPainter(self)
         rect = self.rect().adjusted(0, 0, -1, -1)
-        painter.fillRect(rect, QColor("#1c1c1c"))
+        painter.fillRect(rect, QColor(look.PANEL) if look.retro() else QColor("#1c1c1c"))
         span = (min(0.0, self._db) - METER_FLOOR_DB) / abs(METER_FLOOR_DB)
         span = min(1.0, max(0.0, span))
         fill = rect.adjusted(0, 0, int((span - 1.0) * rect.width()), 0)
-        if self._clip or self._db >= -3.0:
+        if look.retro():
+            color = QColor(look.WARN) if self._clip or self._db >= -12.0 else QColor(look.FG)
+        elif self._clip or self._db >= -3.0:
             color = QColor("#c0392b")
         elif self._db >= -12.0:
             color = QColor("#f9a825")
         else:
             color = QColor("#2e7d32")
         painter.fillRect(fill, color)
-        painter.setPen(QColor("#f5f5f5"))
+        if look.retro():
+            painter.setPen(QColor(look.DIM))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(rect)
+        painter.setPen(QColor(look.WARN) if look.retro() else QColor("#f5f5f5"))
         painter.setFont(QFont("Menlo", 11))
         if self._clip:
             painter.drawText(
@@ -71,13 +79,21 @@ class ThresholdMeter(QWidget):
         del event
         painter = QPainter(self)
         rect = self.rect().adjusted(0, 4, -1, -5)
-        painter.fillRect(rect, QColor("#1c1c1c"))
+        painter.fillRect(rect, QColor(look.PANEL) if look.retro() else QColor("#1c1c1c"))
         span = (min(0.0, self._held) - METER_FLOOR_DB) / abs(METER_FLOOR_DB)
         span = min(1.0, max(0.0, span))
         fill = rect.adjusted(0, 0, int((span - 1.0) * rect.width()), 0)
-        painter.fillRect(fill, QColor("#2e7d32") if self._held < self._threshold else QColor("#f9a825"))
+        if look.retro():
+            hot = self._held >= self._threshold
+            painter.fillRect(fill, QColor(look.WARN) if hot else QColor(look.DIM))
+        else:
+            painter.fillRect(fill, QColor("#2e7d32") if self._held < self._threshold else QColor("#f9a825"))
         mark = (min(0.0, max(METER_FLOOR_DB, self._threshold)) - METER_FLOOR_DB) / abs(METER_FLOOR_DB)
         x = rect.left() + int(mark * rect.width())
-        painter.setPen(QColor("#f5f5f5"))
+        if look.retro():
+            painter.setPen(QColor(look.DIM))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(rect)
+        painter.setPen(QColor(look.FG) if look.retro() else QColor("#f5f5f5"))
         painter.drawLine(x, rect.top() - 3, x, rect.bottom() + 3)
         painter.end()

@@ -2,12 +2,14 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QWidget
 
+from midicontroller.ui import look
+
 _PAD = 40
 _GAP = 6
 
 
 class PartPedals(QWidget):
-    """Three footswitches. The part in use is pressed and lit."""
+    """Three footswitches. The part in use is lit. All three share one top and bottom."""
 
     chosen = Signal(int)
 
@@ -49,18 +51,17 @@ class PartPedals(QWidget):
         for index in range(3):
             lit = index + 1 == self._part
             x = index * (_PAD + _GAP)
-            # A pressed pedal sits a little lower than the ones at rest.
-            y = 6.0 if lit else 1.0
-            height = 34.0 if lit else 36.0
-            box = QRectF(x, y, _PAD, height)
-            painter.setPen(QColor("#1e7a4a") if lit else QColor("#3d444d"))
-            painter.setBrush(QColor("#1e7a4a") if lit else QColor("#24282d"))
+            box = QRectF(x, 3.0, _PAD, 36.0)
+            if look.retro():
+                painter.setPen(QColor(look.FG) if lit else QColor(look.DIM))
+                painter.setBrush(QColor(look.LIT) if lit else QColor(look.PANEL))
+            else:
+                painter.setPen(QColor("#1e7a4a") if lit else QColor("#3d444d"))
+                painter.setBrush(QColor("#1e7a4a") if lit else QColor("#24282d"))
             painter.drawRoundedRect(box, 8, 8)
-            if not lit:
-                lip = QRectF(x + 4, y + 4, _PAD - 8, 5)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor("#3a4149"))
-                painter.drawRoundedRect(lip, 2, 2)
-            painter.setPen(QColor("#ffffff") if lit else QColor("#d0d4d8"))
+            if look.retro():
+                painter.setPen(QColor(look.FG) if lit else QColor(look.DIM))
+            else:
+                painter.setPen(QColor("#ffffff") if lit else QColor("#d0d4d8"))
             painter.drawText(box, Qt.AlignmentFlag.AlignCenter, str(index + 1))
         painter.end()

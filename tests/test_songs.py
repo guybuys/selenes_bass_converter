@@ -39,6 +39,20 @@ class SongbookTests(unittest.TestCase):
         book.current = DEFAULT_SONG
         self.assertEqual(settings_from_song(book).lowest_note, 33)
 
+    def test_the_retro_look_stays_with_the_machine(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            book = load_songbook(root)
+            remember(book, Settings(retro_look=True, lowest_note=33))
+            add_song(book, "Other", Settings(retro_look=True, lowest_note=40))
+            save_songbook(book, root)
+            loaded = load_songbook(root)
+        self.assertTrue(loaded.retro_look)
+        self.assertTrue(settings_from_song(loaded).retro_look)
+        loaded.current = DEFAULT_SONG
+        self.assertTrue(settings_from_song(loaded).retro_look)
+        self.assertEqual(settings_from_song(loaded).lowest_note, 33)
+
     def test_the_idle_cue_stays_with_the_machine(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

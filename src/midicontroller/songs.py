@@ -66,6 +66,7 @@ class Songbook:
     mode2_pc: int = 0
     mode3_pc: int = 0
     show_test: bool = False
+    retro_look: bool = False
     steampunk: bool = False
     idle_cue: int = 2
     idle_song: str = EMPTY_SONG
@@ -105,6 +106,7 @@ def settings_from_song(book: Songbook) -> Settings:
             "mode2_pc": book.mode2_pc,
             "mode3_pc": book.mode3_pc,
             "show_test": book.show_test,
+            "retro_look": book.retro_look,
             "steampunk": book.steampunk,
             "idle_cue": book.idle_cue,
             "tuner": False,
@@ -129,6 +131,7 @@ def remember(book: Songbook, settings: Settings) -> None:
     book.mode2_pc = settings.mode2_pc
     book.mode3_pc = settings.mode3_pc
     book.show_test = settings.show_test
+    book.retro_look = settings.retro_look
     book.steampunk = settings.steampunk
     book.idle_cue = settings.idle_cue
     book.songs[name] = musical_dict(settings)
@@ -154,6 +157,7 @@ def add_song(book: Songbook, name: str, settings: Settings) -> str:
     book.mode2_pc = settings.mode2_pc
     book.mode3_pc = settings.mode3_pc
     book.show_test = settings.show_test
+    book.retro_look = settings.retro_look
     book.steampunk = settings.steampunk
     book.idle_cue = settings.idle_cue
     return title
@@ -218,6 +222,7 @@ def load_songbook(directory: Path | None = None) -> Songbook:
             mode2_pc=settings.mode2_pc,
             mode3_pc=settings.mode3_pc,
             show_test=settings.show_test,
+            retro_look=settings.retro_look,
             steampunk=settings.steampunk,
             idle_cue=settings.idle_cue,
             songs={DEFAULT_SONG: musical_dict(settings)},
@@ -252,6 +257,7 @@ def save_songbook(book: Songbook, directory: Path | None = None) -> None:
         "mode2_pc": book.mode2_pc,
         "mode3_pc": book.mode3_pc,
         "show_test": book.show_test,
+        "retro_look": book.retro_look,
         "steampunk": book.steampunk,
         "idle_cue": book.idle_cue,
         "idle_song": book.idle_song,
@@ -371,6 +377,7 @@ def _from_json(data: dict) -> Songbook:
         mode2_pc=_pc(data, "mode2_pc", "chorus_pc"),
         mode3_pc=_pc(data, "mode3_pc", ""),
         show_test=bool(data.get("show_test") or False),
+        retro_look=bool(data.get("retro_look") or False),
         steampunk=bool(data.get("steampunk") or False),
         idle_cue=idle_cue,
         idle_song=str(data.get("idle_song") or EMPTY_SONG),

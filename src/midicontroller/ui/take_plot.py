@@ -2,6 +2,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QWidget
 
+from midicontroller.ui import look
+
 from midicontroller.debug_log import DebugHop
 from midicontroller.notes import note_name, quantize_midi
 
@@ -90,10 +92,10 @@ class TakePlot(QWidget):
         del event
         painter = QPainter(self)
         rect = self.rect()
-        painter.fillRect(rect, QColor("#1c1c1c"))
+        painter.fillRect(rect, QColor(look.PANEL) if look.retro() else QColor("#1c1c1c"))
         hops = self._hops
         if len(hops) < 2 or self._end - self._start < 2:
-            painter.setPen(QColor("#f5f5f5"))
+            painter.setPen(QColor(look.FG) if look.retro() else QColor("#f5f5f5"))
             painter.setFont(QFont("Menlo", 12))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "No recording")
             return
@@ -125,11 +127,11 @@ class TakePlot(QWidget):
                 painter.drawLine(pixel, y_of(min(chunk)), pixel, y_of(max(chunk)))
 
         levels = [hop.rms_db for hop in hops]
-        draw_band(levels, QColor("#2e7d32"))
+        draw_band(levels, QColor(look.FG) if look.retro() else QColor("#2e7d32"))
         if self._high is not None:
-            draw_band(self._high, QColor("#4fc3f7"))
+            draw_band(self._high, QColor(look.DIM) if look.retro() else QColor("#4fc3f7"))
 
-        painter.setPen(QColor("#9ecbff"))
+        painter.setPen(QColor(look.WARN) if look.retro() else QColor("#9ecbff"))
         previous: tuple[int, int] | None = None
         for index in range(start, end):
             hop = hops[index]
@@ -150,16 +152,16 @@ class TakePlot(QWidget):
                 continue
             x = x_of(index)
             if "onset" in hop.edge:
-                painter.setPen(QColor("#f9a825"))
+                painter.setPen(QColor(look.WARN) if look.retro() else QColor("#f9a825"))
                 painter.drawLine(x, top, x, bottom)
                 if span_s < 4.0 and hop.midi > 0.0 and hop.confidence >= 0.75:
                     painter.setFont(QFont("Menlo", 10))
                     painter.drawText(x + 3, top + 12, note_name(quantize_midi(hop.midi)))
             if "offset" in hop.edge:
-                painter.setPen(QColor("#c0392b"))
+                painter.setPen(QColor(look.DIM) if look.retro() else QColor("#c0392b"))
                 painter.drawLine(x, bottom - 22, x, bottom)
 
-        painter.setPen(QColor("#9a9a9a"))
+        painter.setPen(QColor(look.DIM) if look.retro() else QColor("#9a9a9a"))
         painter.setFont(QFont("Menlo", 10))
         places = 2 if span_s < 8.0 else 0
         painter.drawText(4, height - 4, f"{hops[start].time_s:.{places}f} s")

@@ -30,6 +30,7 @@ class Settings:
     mode2_pc: int = 0
     mode3_pc: int = 0
     show_test: bool = False
+    retro_look: bool = False
     steampunk: bool = False
     active_mode: int = 2
     start_mode: int = 1
@@ -182,6 +183,7 @@ def settings_from_dict(data: dict) -> Settings:
         mode2_pc=int(_clamp(settings.mode2_pc, 0, 128)),
         mode3_pc=int(_clamp(settings.mode3_pc, 0, 128)),
         show_test=bool(settings.show_test),
+        retro_look=bool(settings.retro_look),
         steampunk=bool(settings.steampunk),
         active_mode=settings.active_mode if settings.active_mode in (1, 2, 3) else 2,
         start_mode=settings.start_mode if settings.start_mode in (1, 2, 3) else 1,

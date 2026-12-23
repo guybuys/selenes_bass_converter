@@ -4,6 +4,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QWidget
 
+from midicontroller.ui import look
+
 _FILL = {"off": "#24282d", "held": "#c0392b", "sent": "#1e7a4a"}
 _INK = {"off": "#8a8f96", "held": "#ffffff", "sent": "#ffffff"}
 
@@ -39,11 +41,18 @@ class TriggerLamp(QWidget):
         del event
         state = "sent" if time.monotonic() < self._flash_until else self._state
         painter = QPainter(self)
-        painter.setPen(QColor("#3d444d") if state == "off" else QColor(_FILL[state]))
-        painter.setBrush(QColor(_FILL[state]))
+        if look.retro():
+            fill = {"off": look.PANEL, "held": look.WARN, "sent": look.FG}[state]
+            ink = look.BG if state != "off" else look.DIM
+            painter.setPen(QColor(look.DIM) if state == "off" else QColor(fill))
+            painter.setBrush(QColor(fill))
+        else:
+            ink = _INK[state]
+            painter.setPen(QColor("#3d444d") if state == "off" else QColor(_FILL[state]))
+            painter.setBrush(QColor(_FILL[state]))
         box = self.rect().adjusted(0, 0, -1, -1)
         painter.drawRoundedRect(box, 6, 6)
-        painter.setPen(QColor(_INK[state]))
+        painter.setPen(QColor(ink))
         painter.setFont(QFont("Menlo", 13))
         painter.drawText(box, Qt.AlignmentFlag.AlignCenter, self._title)
         painter.end()
