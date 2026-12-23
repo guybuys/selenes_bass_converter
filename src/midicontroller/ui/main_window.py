@@ -271,12 +271,16 @@ class MainWindow(QMainWindow):
         self.kick_note = self._note_combo("MIDI note for the kick, on channel 10.")
         self.snare_note = self._note_combo("MIDI note for the snare, on channel 10.")
         self.drum_notes = QWidget()
-        note_row = QHBoxLayout(self.drum_notes)
+        notes = QVBoxLayout(self.drum_notes)
+        notes.setContentsMargins(0, 0, 0, 0)
+        notes.setSpacing(6)
+        note_row = QHBoxLayout()
         note_row.setContentsMargins(0, 0, 0, 0)
         note_row.addWidget(QLabel("Kick"))
         note_row.addWidget(self.kick_note, 1)
         note_row.addWidget(QLabel("Snare"))
         note_row.addWidget(self.snare_note, 1)
+        notes.addLayout(note_row)
         self.drum_notes.setVisible(False)
         song_form.addRow(self.drum_notes)
         song_form.addRow(self.empty_patch)
@@ -578,6 +582,18 @@ class MainWindow(QMainWindow):
         self._setup_dialog.setMinimumWidth(440)
         setup = QVBoxLayout(self._setup_dialog)
         setup.addWidget(audio)
+        lights = QGroupBox("Lights")
+        lights_form = QFormLayout(lights)
+        self.idle_cue = QSpinBox()
+        self.idle_cue.setRange(0, 999)
+        self.idle_cue.setToolTip(
+            "The rest cue for every song. Sent as /cue to 127.0.0.1 port 9000 "
+            "while the current part does not forward drums. "
+            "With forward on, a kick sends 4, a snare sends 6, and both quiet sends 1."
+        )
+        self.idle_cue.valueChanged.connect(self._setting_changed)
+        lights_form.addRow("Idle cue", self.idle_cue)
+        setup.addWidget(lights)
         fcb = QGroupBox("FCB1010")
         fcb_form = QFormLayout(fcb)
         fcb_form.addRow("MIDI input", self.midi_input)
@@ -691,6 +707,7 @@ class MainWindow(QMainWindow):
             self.drums_convert,
             self.kick_note,
             self.snare_note,
+            self.idle_cue,
             self.show_test,
         ):
             widget.blockSignals(True)
@@ -723,6 +740,7 @@ class MainWindow(QMainWindow):
         self.drums_convert.setChecked(settings.sends_drums)
         self.kick_note.setCurrentIndex(max(0, self.kick_note.findData(settings.kick_note)))
         self.snare_note.setCurrentIndex(max(0, self.snare_note.findData(settings.snare_note)))
+        self.idle_cue.setValue(settings.idle_cue)
         self.show_test.setChecked(settings.show_test)
         self.song_pc.setEnabled(not idle)
         self.song_pc.setValue(0 if idle else settings.song_pc)
@@ -753,6 +771,7 @@ class MainWindow(QMainWindow):
             self.drums_convert,
             self.kick_note,
             self.snare_note,
+            self.idle_cue,
             self.show_test,
         ):
             widget.blockSignals(False)
@@ -894,6 +913,7 @@ class MainWindow(QMainWindow):
             sends_drums=self.drums_convert.isChecked(),
             kick_note=36 if self.kick_note.currentData() is None else int(self.kick_note.currentData()),
             snare_note=38 if self.snare_note.currentData() is None else int(self.snare_note.currentData()),
+            idle_cue=self.idle_cue.value(),
             show_test=self.show_test.isChecked(),
             test_mode=self.test_mode.isChecked(),
             tuner=self.tuner.isChecked(),

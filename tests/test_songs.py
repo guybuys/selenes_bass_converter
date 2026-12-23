@@ -39,6 +39,38 @@ class SongbookTests(unittest.TestCase):
         book.current = DEFAULT_SONG
         self.assertEqual(settings_from_song(book).lowest_note, 33)
 
+    def test_the_idle_cue_stays_with_the_machine(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            book = load_songbook(root)
+            remember(book, Settings(idle_cue=3, lowest_note=33))
+            add_song(book, "Other", Settings(idle_cue=3, lowest_note=40))
+            save_songbook(book, root)
+            loaded = load_songbook(root)
+        self.assertEqual(loaded.idle_cue, 3)
+        self.assertEqual(settings_from_song(loaded).idle_cue, 3)
+        self.assertNotIn("idle_cue", loaded.songs["Other"])
+        loaded.current = DEFAULT_SONG
+        self.assertEqual(settings_from_song(loaded).idle_cue, 3)
+        self.assertEqual(settings_from_song(loaded).lowest_note, 33)
+
+    def test_a_song_idle_cue_becomes_the_machine_cue(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            book = load_songbook(root)
+            remember(book, Settings(lowest_note=33))
+            add_song(book, "Englishman", Settings(lowest_note=40))
+            save_songbook(book, root)
+            path = root / "songs.json"
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data.pop("idle_cue", None)
+            data["songs"]["Let's dance it all away"]["idle_cue"] = 2
+            data["songs"]["Englishman"]["idle_cue"] = 3
+            path.write_text(json.dumps(data), encoding="utf-8")
+            loaded = load_songbook(root)
+        self.assertEqual(loaded.idle_cue, 3)
+        self.assertEqual(settings_from_song(loaded).idle_cue, 3)
+
     def test_monitor_volume_stays_with_the_machine(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

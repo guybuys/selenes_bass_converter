@@ -67,6 +67,7 @@ class Songbook:
     mode3_pc: int = 0
     show_test: bool = False
     steampunk: bool = False
+    idle_cue: int = 2
     idle_song: str = EMPTY_SONG
     songs: dict[str, dict] = field(default_factory=dict)
 
@@ -105,6 +106,7 @@ def settings_from_song(book: Songbook) -> Settings:
             "mode3_pc": book.mode3_pc,
             "show_test": book.show_test,
             "steampunk": book.steampunk,
+            "idle_cue": book.idle_cue,
             "tuner": False,
             "test_mode": False,
         }
@@ -128,6 +130,7 @@ def remember(book: Songbook, settings: Settings) -> None:
     book.mode3_pc = settings.mode3_pc
     book.show_test = settings.show_test
     book.steampunk = settings.steampunk
+    book.idle_cue = settings.idle_cue
     book.songs[name] = musical_dict(settings)
 
 
@@ -152,6 +155,7 @@ def add_song(book: Songbook, name: str, settings: Settings) -> str:
     book.mode3_pc = settings.mode3_pc
     book.show_test = settings.show_test
     book.steampunk = settings.steampunk
+    book.idle_cue = settings.idle_cue
     return title
 
 
@@ -215,6 +219,7 @@ def load_songbook(directory: Path | None = None) -> Songbook:
             mode3_pc=settings.mode3_pc,
             show_test=settings.show_test,
             steampunk=settings.steampunk,
+            idle_cue=settings.idle_cue,
             songs={DEFAULT_SONG: musical_dict(settings)},
         )
         return _with_idle(book)
@@ -248,6 +253,7 @@ def save_songbook(book: Songbook, directory: Path | None = None) -> None:
         "mode3_pc": book.mode3_pc,
         "show_test": book.show_test,
         "steampunk": book.steampunk,
+        "idle_cue": book.idle_cue,
         "idle_song": book.idle_song,
         "songs": book.songs,
     }
@@ -302,6 +308,27 @@ def _with_osmosis_sequence(song: dict, title: str) -> dict:
     return song
 
 
+def _cue_number(raw) -> int:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 2
+    return min(999, max(0, value))
+
+
+def _idle_cue(data: dict, songs: dict[str, dict]) -> int:
+    """One rest cue for the lights. Older files stored it on each song."""
+    if "idle_cue" in data:
+        return _cue_number(data.get("idle_cue"))
+    found = [_cue_number(song.get("idle_cue")) for song in songs.values() if "idle_cue" in song]
+    changed = [value for value in found if value != 2]
+    if changed:
+        return changed[0]
+    if found:
+        return found[0]
+    return 2
+
+
 def _midi_input_from_json(data: dict) -> str | None:
     if "midi_input_name" not in data:
         return None
@@ -320,6 +347,9 @@ def _from_json(data: dict) -> Songbook:
         title = str(name).strip()
         if title and isinstance(song, dict):
             cleaned[title] = song
+    idle_cue = _idle_cue(data, cleaned)
+    for song in cleaned.values():
+        song.pop("idle_cue", None)
     if not cleaned:
         raise ValueError("songs file has no songs")
     current = str(data.get("current") or "").strip()
@@ -342,6 +372,7 @@ def _from_json(data: dict) -> Songbook:
         mode3_pc=_pc(data, "mode3_pc", ""),
         show_test=bool(data.get("show_test") or False),
         steampunk=bool(data.get("steampunk") or False),
+        idle_cue=idle_cue,
         idle_song=str(data.get("idle_song") or EMPTY_SONG),
         songs={title: _upgrade_song(song, data, title) for title, song in cleaned.items()},
     )

@@ -69,6 +69,7 @@ class Settings:
     song_pc: int = 0
     sends_midi: bool = True
     sends_drums: bool = False
+    idle_cue: int = 2
     kick_note: int = 36
     snare_note: int = 38
     test_mode: bool = False
@@ -217,6 +218,7 @@ def settings_from_dict(data: dict) -> Settings:
         song_pc=int(_clamp(settings.song_pc, 0, 128)),
         sends_midi=bool(settings.sends_midi),
         sends_drums=bool(settings.sends_drums),
+        idle_cue=int(_clamp(settings.idle_cue, 0, 999)),
         kick_note=int(_clamp(settings.kick_note, 0, 127)),
         snare_note=int(_clamp(settings.snare_note, 0, 127)),
         test_mode=bool(settings.test_mode),

@@ -14,6 +14,7 @@ from midicontroller.drum_trigger import DrumTrigger, peak_db
 from midicontroller.devices import InputDevice, find_device, list_input_devices
 from midicontroller.gate import LevelMeasure, NoteGate
 from midicontroller.clock import ClockView, MidiClock
+from midicontroller.cues import CuePort, visual_cue
 from midicontroller.midi_port import ClockIn, MidiIn, MidiPort, describe_incoming, is_panic
 from midicontroller.pedals import pedal_action
 from midicontroller.quantize import Quantizer, grid_crossed, grid_ticks
@@ -83,6 +84,7 @@ class Engine:
         self._clock_in = ClockIn(self._on_clock)
         self._quantizer = Quantizer()
         self._sequence = Sequencer()
+        self._cues = CuePort()
         self._midi_monitor = False
         self._midi_log: deque[str] = deque(maxlen=200)
         self._midi_file = None
@@ -357,6 +359,7 @@ class Engine:
         self._midi.close()
         with self._lock:
             self._close_midi_file()
+            self._cues.close()
 
     def set_midi_monitor(self, enabled: bool, path: Path | None = None) -> None:
         with self._lock:
@@ -781,6 +784,10 @@ class Engine:
         self._kick_meter = self._meter(self._kick_meter, self._block_db(kick))
         self._snare_meter = self._meter(self._snare_meter, self._block_db(snare))
         kick_lamp, snare_lamp = self._trigger_drums(kick, snare, settings)
+        forward = settings.sends_drums and settings.drums_forward and not settings.tuner and not settings.test_mode
+        self._cues.offer(
+            visual_cue(forward, kick_lamp != "off", snare_lamp != "off", settings.idle_cue)
+        )
         self._snapshot = Snapshot(
             running=True,
             rms_db=rms_db,
